@@ -113,6 +113,13 @@ async function shownPlan($: EngineInterface): Promise<{ file: PlanFile; tasks: P
   return { file, tasks: planTasks, rest: merged.rest, keys }
 }
 
+// Whether the shown plan has tasks not done, by everything that ticks them
+// (checkboxes, its ledger, the session's tasks, what the model reported).
+async function isUnderWay($: EngineInterface): Promise<boolean> {
+  const shown = await shownPlan($)
+  return !!shown && shown.keys.some(one => one.status !== 'completed')
+}
+
 // The shown plan's costs, started when a plan is shown that has none.
 async function costsOf($: EngineInterface, path: string): Promise<PlanCosts> {
   const was = await read($, costs)
@@ -296,7 +303,7 @@ async function adoptPlanFile($: EngineInterface, t: Strings, path: string, how: 
   const isPlan = how === 'approved' ? parsed.tasks.length >= MIN_PLAN_TASKS : looksLikePlan(parsed, path)
   if (!isPlan) return
   // a file Claude only read never pushes aside a plan still under way
-  if (how === 'read' && before && before.tasks.some(task => taskStatus(task) !== 'completed')) return
+  if (how === 'read' && (await isUnderWay($))) return
   const loaded = await loadPlanFile($, path, knownLedger)
   await update($, planFile, () => loaded, { lasts: 'transcript' })
   await recallMarks($, path)
@@ -320,7 +327,7 @@ async function adoptLedger($: EngineInterface, t: Strings, ledgerPath: string): 
     return
   }
   // the plan it names is loaded only in place of none, or of a finished one
-  if (loaded && loaded.tasks.some(task => taskStatus(task) !== 'completed')) return
+  if (await isUnderWay($)) return
   const named = ledgerPlan(text)
   if (!named || !/\.(md|markdown)$/i.test(named)) return
   for (const candidate of planCandidates(ledgerPath, named)) {
@@ -381,6 +388,10 @@ export async function startTasks($: EngineInterface, t: Strings): Promise<void> 
       properties: {
         task: { type: 'string', description: 'The plan task: its id ("A1" for "Task A1: ...", "3" for "Task 3: ...") or its title' },
         status: { type: 'string', enum: ['in_progress', 'completed', 'pending'] },
+        plan: {
+          type: 'string',
+          description: "The plan file's absolute path. Give it: the progress then goes to that plan, which the pane shows in place of another.",
+        },
       },
       required: ['task', 'status'],
     },
@@ -423,7 +434,19 @@ export function registerTasks(on: On, t: Strings, options: TaskOptions = { isGui
 
   // The model's own report on the plan: what the pane shows over the rest.
   on('tool.call', { tool: /^mcp__usage-limits__plan_progress$/ }, async ($, e) => {
-    const input = e as unknown as { task?: unknown; status?: unknown }
+    const input = e as unknown as { task?: unknown; status?: unknown; plan?: unknown }
+    // the plan Claude names is the one it works from: shown in place of another
+    const named = typeof input.plan === 'string' ? input.plan.trim() : ''
+    if (named) {
+      const before = await read($, planFile)
+      if (!before || !samePath(before.path, named)) {
+        if (/\.(md|markdown)$/i.test(named)) await adoptPlanFile($, t, named, 'approved').catch(() => undefined)
+        const after = await read($, planFile)
+        if (!after || !samePath(after.path, named)) {
+          return { result: `${named} could not be shown as a plan (not found, or fewer than two tasks); nothing was recorded.` }
+        }
+      }
+    }
     const file = await read($, planFile)
     if (!file) return { result: 'No plan is shown in the task pane, so there is nothing to report on.' }
     const ref = typeof input.task === 'string' ? input.task : ''

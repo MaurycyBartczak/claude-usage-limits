@@ -297,3 +297,31 @@ test('each plan task shows its time and cost, and the rest of the plan is foreca
   expect(await again.find({ type: 'Text', text: / 12 min · \$0\.84/ })).toBeDefined()
   await again.unmount()
 })
+
+test('a plan done by its reports gives way to the next one read; a report naming its plan goes to that plan', async ($, on) => {
+  const NEXT = 'C:/repos/docs/plans/nastepny.md'
+  const THIRD = 'C:/repos/docs/plans/trzeci.md'
+  const same = '# Następny\n## Task A1: Inne\n- [ ] a\n## Task A2: Drugie\n- [ ] b\n'
+  engine(on, { [PLAN_PATH]: PLAN, [NEXT]: same, [THIRD]: same.replace('Następny', 'Trzeci') })
+  const report = async (task: string, status: string, plan?: string) =>
+    String((await $.tool.call({ tool: 'mcp__usage-limits__plan_progress', task, status, plan } as never)).result)
+  await $.command.run({ command: 'zadania', args: PLAN_PATH, origin: 'user', presentation: {} } as never)
+  for (const id of ['A1', 'B1', 'O1']) await report(id, 'completed')
+
+  // its checkboxes are all empty, but it is done: the next plan read takes the pane
+  await $.tool.call({ tool: 'Read', file_path: NEXT } as never)
+  let ui = await mountPane($)
+  expect(await ui.find({ type: 'Text', text: /Następny/ })).toBeDefined()
+  await ui.unmount()
+
+  // under way, it is not pushed aside by a read; a report naming another plan moves the pane
+  await report('A1', 'in_progress')
+  await $.tool.call({ tool: 'Read', file_path: THIRD } as never)
+  expect(await report('A2', 'in_progress', THIRD)).toContain('0/2 plan tasks done')
+  ui = await mountPane($)
+  expect(await ui.find({ type: 'Text', text: /Trzeci/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /▶ Task A2: Drugie/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /○ Task A1: Inne/ })).toBeDefined()
+  await ui.unmount()
+  expect(await report('A1', 'completed', 'C:/nie/ma.md')).toContain('nothing was recorded')
+})
