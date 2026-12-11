@@ -39,6 +39,10 @@ function engine(on: On, files: Record<string, string>) {
   })
   on('fs.exists', (_$, e) => ({ value: norm((e as { path: string }).path) in files }) as never)
   on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: 1, isLink: false } }) as never)
+  on('fs.write', (_$, e) => {
+    files[norm(e.path)] = e.text
+    return { value: undefined } as never
+  })
   on('session.cwd', () => ({ value: 'C:/elsewhere' }) as never)
   const store = new Map<string, unknown>()
   on('store.get', (_$, e) => ({ value: store.get(e.key) }) as never)
@@ -302,7 +306,8 @@ test('a plan done by its reports gives way to the next one read; a report naming
   const NEXT = 'C:/repos/docs/plans/nastepny.md'
   const THIRD = 'C:/repos/docs/plans/trzeci.md'
   const same = '# Następny\n## Task A1: Inne\n- [ ] a\n## Task A2: Drugie\n- [ ] b\n'
-  engine(on, { [PLAN_PATH]: PLAN, [NEXT]: same, [THIRD]: same.replace('Następny', 'Trzeci') })
+  const UNREAD = 'C:/repos/docs/plans/nieczytany.md'
+  engine(on, { [PLAN_PATH]: PLAN, [NEXT]: same, [THIRD]: same.replace('Następny', 'Trzeci'), [UNREAD]: same })
   const report = async (task: string, status: string, plan?: string) =>
     String((await $.tool.call({ tool: 'mcp__usage-limits__plan_progress', task, status, plan } as never)).result)
   await $.command.run({ command: 'zadania', args: PLAN_PATH, origin: 'user', presentation: {} } as never)
@@ -324,4 +329,35 @@ test('a plan done by its reports gives way to the next one read; a report naming
   expect(await ui.find({ type: 'Text', text: /○ Task A1: Inne/ })).toBeDefined()
   await ui.unmount()
   expect(await report('A1', 'completed', 'C:/nie/ma.md')).toContain('nothing was recorded')
+  // a file Claude has not read itself is not opened for it
+  expect(await report('A1', 'completed', UNREAD)).toContain('read it with the Read tool first')
+  expect(await report('A1', 'completed', '\\\\host\\share\\plan.md')).toContain('nothing was recorded')
+})
+
+test('with write-back on, a task reported done is ticked in the plan file', { options: { planWriteBack: true } }, async ($, on) => {
+  const files: Record<string, string> = { [PLAN_PATH]: PLAN }
+  engine(on, files)
+  on('clock.now', () => ({ value: 1 }) as never)
+  const report = (task: string, status: string) =>
+    $.tool.call({ tool: 'mcp__usage-limits__plan_progress', task, status } as never)
+  await $.command.run({ command: 'zadania', args: PLAN_PATH, origin: 'user', presentation: {} } as never)
+  await report('A1', 'in_progress')
+  expect(files[PLAN_PATH]).toBe(PLAN)
+  await report('A1', 'completed')
+  await report('O1', 'completed')
+  expect(files[PLAN_PATH]).toContain('- [x] **Krok 1:** test\n- [x] **Krok 2:** kod\n\n### Task B1')
+  expect(files[PLAN_PATH]).toContain('### Task B1: Filtr widocznych\n- [ ] **Krok 1:** test')
+  expect(files[PLAN_PATH]).toContain('### Task O1: Odbiór ✅\n')
+  const ui = await mountPane($)
+  expect(await ui.find({ type: 'Text', text: /2\/3 zadań/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('with write-back off (the default), the plan file is left as it is', async ($, on) => {
+  const files: Record<string, string> = { [PLAN_PATH]: PLAN }
+  engine(on, files)
+  on('clock.now', () => ({ value: 1 }) as never)
+  await $.command.run({ command: 'zadania', args: PLAN_PATH, origin: 'user', presentation: {} } as never)
+  await $.tool.call({ tool: 'mcp__usage-limits__plan_progress', task: 'A1', status: 'completed' } as never)
+  expect(files[PLAN_PATH]).toBe(PLAN)
 })

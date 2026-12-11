@@ -1,6 +1,6 @@
 {
   "name": "usage-limits",
-  "version": "0.10.0-beta.1",
+  "version": "0.10.0-beta.2",
   "description": "Band above the prompt showing 5-hour session and weekly usage limits, and a /zadania pane with the plan's tasks",
   "author": { "name": "MaurycyBartczak" },
   "types": "./types/index.d.ts",
@@ -65,6 +65,12 @@
       "title": "Czas i koszt zadań planu / Plan task time and cost",
       "description": "Przy każdym zadaniu planu jego czas i koszt, pod planem prognoza reszty względem limitu 5h / Each plan task's time and cost, and a forecast of the rest against the 5h limit",
       "default": true
+    },
+    "planWriteBack": {
+      "type": "boolean",
+      "title": "Odhaczaj zadania w pliku planu / Tick tasks in the plan file",
+      "description": "Gdy zadanie planu jest zrobione, mod zaznacza jego checkboxy w pliku (- [x]), a zadaniu bez checkboxów dopisuje ✅ w nagłówku / When a plan task is done, the mod ticks its checkboxes in the file (- [x]), or adds ✅ to the heading of a task with none",
+      "default": false
     },
     "animations": {
       "type": "boolean",

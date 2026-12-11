@@ -134,11 +134,11 @@ function isTaskWord(title: string): boolean {
 
 // ── Lexing ──────────────────────────────────────────────────────────────────
 
-type Heading = { level: number; title: string; mark: Mark | null; parent: number }
+type Heading = { level: number; title: string; mark: Mark | null; parent: number; line: number }
 
 // A list item, or a table row with a status: `mark` null for an item with no
 // mark of its own (a parent such as "1. Task 1" with checkboxes under it).
-type Entry = { heading: number; indent: number; mark: Mark | null; text: string; parent: number; isTable: boolean }
+type Entry = { heading: number; indent: number; mark: Mark | null; text: string; parent: number; isTable: boolean; line: number }
 
 type Lexed = { title: string; headings: Heading[]; entries: Entry[] }
 
@@ -221,7 +221,7 @@ function lex(markdown: string): Lexed {
       }
       let parent = current()
       while (parent >= 0 && (headings[parent]?.level ?? 0) >= level) parent = headings[parent]?.parent ?? -1
-      headings.push({ level, title: text, mark: marked?.mark ?? null, parent })
+      headings.push({ level, title: text, mark: marked?.mark ?? null, parent, line: i })
       continue
     }
 
@@ -245,7 +245,7 @@ function lex(markdown: string): Lexed {
         for (const row of rows) {
           const mark = cellMark(row[status] ?? '')
           const text = clean(row[titleAt ?? 0] ?? '')
-          if (mark && text) entries.push({ heading: current(), indent: 0, mark, text, parent: -1, isTable: true })
+          if (mark && text) entries.push({ heading: current(), indent: 0, mark, text, parent: -1, isTable: true, line: -1 })
         }
       }
       stack = []
@@ -265,6 +265,7 @@ function lex(markdown: string): Lexed {
         text: clean(marked ? marked.text : item[2]),
         parent: stack[stack.length - 1] ?? -1,
         isTable: false,
+        line: i,
       })
       stack.push(entries.length - 1)
       continue
@@ -334,7 +335,10 @@ function isUnder(headings: Heading[], heading: number, ancestor: number): boolea
 // Tasks from headings: the level whose headings hold the steps, the finest
 // one with most of them (a "## Phase" over "### Task" headings gives the
 // tasks), never a level of "Step"/"Krok" headings when another holds steps.
-function byHeadings(lexed: Lexed, steps: Step[]): { tasks: PlanTask[]; shape: PlanShape } {
+// A task with where it came from: its steps, and its heading when it has one.
+type Built = { task: PlanTask; steps: Step[]; heading: number }
+
+function byHeadings(lexed: Lexed, steps: Step[]): { tasks: Built[]; shape: PlanShape } {
   const { headings, entries } = lexed
   // each step counted once under every heading above it: one pass, not one per heading
   const under = new Map<number, Step[]>()
@@ -394,9 +398,9 @@ function byHeadings(lexed: Lexed, steps: Step[]): { tasks: PlanTask[]; shape: Pl
     if (chosen.length > 0) shape = 'outline'
   }
 
-  const tasks: Array<{ at: number; task: PlanTask }> = chosen.map(h => ({
+  const tasks: Array<{ at: number; built: Built }> = chosen.map(h => ({
     at: h,
-    task: taskOf(headings[h]?.title ?? '', stepsUnder(h), headings[h]?.mark ?? null),
+    built: { task: taskOf(headings[h]?.title ?? '', stepsUnder(h), headings[h]?.mark ?? null), steps: stepsUnder(h), heading: h },
   }))
 
   // steps outside every chosen heading: a task of their own heading's
@@ -409,16 +413,16 @@ function byHeadings(lexed: Lexed, steps: Step[]): { tasks: PlanTask[]; shape: Pl
   }
   if (shape !== 'none') {
     for (const [h, list] of leftover) {
-      tasks.push({ at: h, task: taskOf(h >= 0 ? (headings[h]?.title ?? '') : lexed.title, list, null) })
+      tasks.push({ at: h, built: { task: taskOf(h >= 0 ? (headings[h]?.title ?? '') : lexed.title, list, null), steps: list, heading: -1 } })
     }
   }
   tasks.sort((a, b) => a.at - b.at)
-  return { tasks: tasks.map(one => one.task), shape }
+  return { tasks: tasks.map(one => one.built), shape }
 }
 
 // Tasks from a list: its outermost items, each with the steps under it
 // ("- [ ] Task 1" over "  - [x] step"), or each a step alone.
-function byList(lexed: Lexed, steps: Step[]): PlanTask[] {
+function byList(lexed: Lexed, steps: Step[]): Built[] {
   const { entries } = lexed
   const stepOf = new Map(steps.map(step => [step.entry, step]))
   const rootOf = (i: number) => {
@@ -439,9 +443,9 @@ function byList(lexed: Lexed, steps: Step[]): PlanTask[] {
       if (own) {
         // a step alone: done or not, nothing in between
         const task = taskOf(entry?.text ?? '', [own], null)
-        return own.mark === 'active' ? { ...task, status: 'in_progress' as const } : task
+        return { task: own.mark === 'active' ? { ...task, status: 'in_progress' as const } : task, steps: [own], heading: -1 }
       }
-      return taskOf(entry?.text ?? '', list, entry?.mark ?? null)
+      return { task: taskOf(entry?.text ?? '', list, entry?.mark ?? null), steps: list, heading: -1 }
     })
 }
 
@@ -449,20 +453,68 @@ function byList(lexed: Lexed, steps: Step[]): PlanTask[] {
 // them, a nested or flat checklist, a table with a status column, or headings
 // named like tasks with no checkboxes at all. Code blocks are skipped.
 export function parsePlanFile(markdown: string): ParsedPlanFile {
+  const { lexed, built, shape } = build(markdown)
+  return { title: lexed.title, tasks: built.map(one => one.task), shape }
+}
+
+function build(markdown: string): { lexed: Lexed; built: Built[]; shape: PlanShape } {
   const lexed = lex(markdown)
   const steps = stepsOf(lexed.entries).slice(0, MAX_STEPS_ALL)
   const fromHeadings = byHeadings(lexed, steps)
-  let tasks = fromHeadings.tasks
+  let built = fromHeadings.tasks
   let shape = fromHeadings.shape
 
   if (shape !== 'headings') {
     const fromList = byList(lexed, steps)
-    if (fromList.length >= 2 || tasks.length === 0) {
-      tasks = fromList
+    if (fromList.length >= 2 || built.length === 0) {
+      built = fromList
       shape = fromList.length > 0 ? 'list' : shape
     }
   }
-  return { title: lexed.title, tasks: tasks.slice(0, MAX_TASKS), shape }
+  return { lexed, built: built.slice(0, MAX_TASKS), shape }
+}
+
+// The plan's text with one task marked done in it: each of its checkboxes
+// not ticked yet ("[ ]", "[/]", "[~]", "[-]") ticked, or, for a task with no
+// checkboxes, a ✅ after its heading. Null when there is nothing to tick
+// (done already, or its marks are ones this does not write: a table cell, a
+// glyph). Nothing else in the text changes, line endings included.
+export function tickTask(markdown: string, ref: string): string | null {
+  const { lexed, built } = build(markdown)
+  const at = findTask(
+    built.map(one => one.task),
+    ref,
+  )
+  const one = at === null ? undefined : built[at]
+  if (!one || taskStatus(one.task) === 'completed') return null
+  const eol = markdown.includes('\r\n') ? '\r\n' : '\n'
+  const lines = markdown.split(/\r?\n/)
+  let changed = false
+  // the steps not done, and the checkbox items they sit under
+  const open = new Set<number>()
+  for (const step of one.steps) {
+    if (step.mark === 'done') continue
+    for (let at = step.entry; at >= 0; at = lexed.entries[at]?.parent ?? -1) open.add(at)
+  }
+  for (const index of [...open].sort((a, b) => a - b)) {
+    const entry = lexed.entries[index]
+    const text = entry && !entry.isTable ? lines[entry.line] : undefined
+    if (entry === undefined || text === undefined) continue
+    const ticked = text.replace(/^(\s*(?:(?:[-*+•]|\d+[.)])\s+)?)\[[ /~-]\]/u, '$1[x]')
+    if (ticked !== text) {
+      lines[entry.line] = ticked
+      changed = true
+    }
+  }
+  if (!changed && one.steps.length === 0 && one.heading >= 0) {
+    const line = lexed.headings[one.heading]?.line ?? -1
+    const text = lines[line]
+    if (text !== undefined) {
+      lines[line] = `${text.replace(/\s+#*\s*$/, '')} ✅`
+      changed = true
+    }
+  }
+  return changed ? lines.join(eol) : null
 }
 
 // Whether a markdown file Claude touched should take over the pane: a plan
@@ -841,7 +893,7 @@ export function markKey(tasks: PlanTask[], index: number): string {
 export const PROGRESS_TOOL = 'mcp__usage-limits__plan_progress'
 
 // A path as the prompt may carry it: one line, no control characters, capped.
-function promptSafePath(path: string): string {
+export function promptSafePath(path: string): string {
   // letters, digits, spaces and path punctuation only: nothing else (control,
   // bidi or zero-width characters, backticks, newlines) reaches the prompt
   const flat = path.replace(/[^\p{L}\p{N} /\\:._~()[\]+,@#&'-]/gu, '').trim()

@@ -16,6 +16,7 @@ import {
   planGuide,
   taskId,
   taskStatus,
+  tickTask,
 } from './plan'
 
 const brief = (markdown: string) =>
@@ -262,4 +263,22 @@ test('a ledger naming an absolute path is that plan only; a huge file parses qui
   // 15 MB of it: the first 1 MB is read, its tasks found
   expect(parsed.tasks.length).toBeGreaterThan(100)
   expect(parsed.tasks.length).toBeLessThanOrEqual(200)
+})
+
+test('a task marked done in the plan text: its checkboxes ticked, or a ✅ on a heading with none', () => {
+  const plan = '# P\r\n\r\n## Task A1: Kod\r\n- [ ] krok 1\r\n  - [/] krok 2\r\n- [x] krok 3\r\n\r\n## Task A2: Test\r\n1. [ ] uruchom\r\n\r\n## Task O1: Odbiór ##\r\nscenariusz\r\n'
+  const a1 = tickTask(plan, 'A1')
+  expect(a1).toBe(plan.replace('- [ ] krok 1', '- [x] krok 1').replace('- [/] krok 2', '- [x] krok 2'))
+  expect(parsePlanFile(a1 ?? '').tasks[0]).toMatchObject({ done: 2, total: 2 })
+  expect(tickTask(a1 ?? '', 'A1')).toBeNull()
+  expect(tickTask(plan, 'Task A2: Test')).toContain('1. [x] uruchom\r\n')
+  const o1 = tickTask(plan, 'O1') ?? ''
+  expect(o1).toContain('## Task O1: Odbiór ✅\r\n')
+  expect(taskStatus(parsePlanFile(o1).tasks[2] ?? { title: '', done: 0, total: 0 })).toBe('completed')
+  // a code block's checkboxes are not the task's
+  const fenced = '## Task 1\n- [ ] a\n```\n- [ ] not this\n```\n## Task 2\n- [ ] b\n'
+  expect(tickTask(fenced, '1')).toBe(fenced.replace('- [ ] a', '- [x] a'))
+  // a flat checklist: the item itself
+  expect(tickTask('# Todo\n- [ ] one\n- [ ] two\n', 'two')).toBe('# Todo\n- [ ] one\n- [x] two\n')
+  expect(tickTask(plan, 'Z9')).toBeNull()
 })

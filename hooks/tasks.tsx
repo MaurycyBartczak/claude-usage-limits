@@ -25,9 +25,11 @@ import {
   pathOf,
   planCandidates,
   planGuide,
+  promptSafePath,
   planSlug,
   startedBy,
   taskStatus,
+  tickTask,
 } from './plan'
 
 const PANE = 'zadania'
@@ -128,13 +130,56 @@ async function costsOf($: EngineInterface, path: string): Promise<PlanCosts> {
   return (await read($, costs)) ?? { path, tasks: {} }
 }
 
-// Starts and stops the clocks of the shown plan's tasks as they change.
+// Markdown files Claude itself read or wrote this session, through its own
+// tools and their permission rules: the only ones plan_progress may switch to.
+const MAX_TOUCHED = 50
+let touched: string[] = []
+
+function touch(path: string): void {
+  touched = [...touched.filter(one => !samePath(one, path)), path].slice(-MAX_TOUCHED)
+}
+
+// With /config's write-back on: a task done that the file does not show
+// done yet gets its checkboxes ticked in the file (or a ✅ on its heading).
+let isWritingBack = false
+let isWriting = false
+
+async function writeBack($: EngineInterface, shown: { file: PlanFile; keys: ShownTask[] }): Promise<void> {
+  if (!isWritingBack || isWriting) return
+  const due = shown.keys.filter((one, i) => {
+    const own = shown.file.tasks[i]
+    return one.status === 'completed' && own !== undefined && taskStatus(own) !== 'completed'
+  })
+  if (due.length === 0) return
+  isWriting = true
+  try {
+    let text = await $.fs.read(shown.file.path)
+    let changed = false
+    for (const { key } of due) {
+      const next = tickTask(text, key)
+      if (next !== null) {
+        text = next
+        changed = true
+      }
+    }
+    if (!changed) return
+    await $.fs.write(shown.file.path, text)
+    const fresh = await loadPlanFile($, shown.file.path, shown.file.ledgerPath)
+    await update($, planFile, () => fresh, { lasts: 'transcript' })
+  } finally {
+    isWriting = false
+  }
+}
+
+// Starts and stops the clocks of the shown plan's tasks as they change, and
+// writes the ticks back to the file when asked to.
 async function trackPlan($: EngineInterface): Promise<void> {
   const shown = await shownPlan($)
   if (!shown) return
   const was = await costsOf($, shown.file.path)
   const next = syncClocks(was, shown.keys, await $.clock.now())
   if (next !== was) await keepCosts($, next)
+  await writeBack($, shown).catch(() => undefined)
 }
 
 // A spend the bars saw (dollars, and 5h percent from a reading of this
@@ -399,9 +444,14 @@ export async function startTasks($: EngineInterface, t: Strings): Promise<void> 
 }
 
 // The /zadania pane: tasks Claude writes, an approved plan, a plan file.
-export type TaskOptions = { isGuiding: boolean; isCosted: boolean }
+export type TaskOptions = { isGuiding: boolean; isCosted: boolean; isWritingBack: boolean }
 
-export function registerTasks(on: On, t: Strings, options: TaskOptions = { isGuiding: true, isCosted: true }): void {
+export function registerTasks(
+  on: On,
+  t: Strings,
+  options: TaskOptions = { isGuiding: true, isCosted: true, isWritingBack: false },
+): void {
+  isWritingBack = options.isWritingBack
   // While a plan is shown and not finished, the model is told to keep the
   // task list in step with it: the pane then follows work nobody narrates.
   on('prompt.compose', async ($, e, next) => {
@@ -436,14 +486,17 @@ export function registerTasks(on: On, t: Strings, options: TaskOptions = { isGui
   on('tool.call', { tool: /^mcp__usage-limits__plan_progress$/ }, async ($, e) => {
     const input = e as unknown as { task?: unknown; status?: unknown; plan?: unknown }
     // the plan Claude names is the one it works from: shown in place of another
+    // only a file Claude read or wrote itself, so this reads nothing its own tools could not
     const named = typeof input.plan === 'string' ? input.plan.trim() : ''
     if (named) {
       const before = await read($, planFile)
       if (!before || !samePath(before.path, named)) {
-        if (/\.(md|markdown)$/i.test(named)) await adoptPlanFile($, t, named, 'approved').catch(() => undefined)
+        const isOwn = touched.some(one => samePath(one, named)) && /\.(md|markdown)$/i.test(named)
+        if (isOwn) await adoptPlanFile($, t, named, 'approved').catch(() => undefined)
         const after = await read($, planFile)
         if (!after || !samePath(after.path, named)) {
-          return { result: `${named} could not be shown as a plan (not found, or fewer than two tasks); nothing was recorded.` }
+          const why = isOwn ? 'it has fewer than two tasks' : 'read it with the Read tool first'
+          return { result: `${promptSafePath(named)} is not shown as a plan (${why}); nothing was recorded.` }
         }
       }
     }
@@ -457,7 +510,7 @@ export function registerTasks(on: On, t: Strings, options: TaskOptions = { isGui
     const at = findTask(file.tasks, ref)
     if (at === null) {
       const names = file.tasks.map(task => task.id ?? task.title).join(', ')
-      return { result: `No task "${ref}" in the plan ${file.path}. Its tasks: ${names}` }
+      return { result: `No task "${promptSafePath(ref)}" in the plan ${promptSafePath(file.path)}. Its tasks: ${names}` }
     }
     const saved = await setMark($, file.path, markKey(file.tasks, at), status)
     await trackPlan($).catch(() => undefined)
@@ -575,6 +628,7 @@ export function registerTasks(on: On, t: Strings, options: TaskOptions = { isGui
     const ran = await next(e)
     const path = (e as { file_path?: unknown }).file_path
     if (ran.deny === undefined && !ran.isError && typeof path === 'string' && /\.(md|markdown)$/i.test(path)) {
+      touch(path)
       try {
         if (!isLedgerPath(path)) await adoptPlanFile($, t, path, e.tool === 'Read' ? 'read' : 'written')
       } catch {

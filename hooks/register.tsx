@@ -68,6 +68,7 @@ type Settings = {
   estimate: boolean
   planGuidance: boolean
   planCosts: boolean
+  planWriteBack: boolean
   t: Strings
 }
 
@@ -88,6 +89,8 @@ function settingsOf(options: PluginOptions): Settings {
     estimate: on('estimate'),
     planGuidance: on('planGuidance'),
     planCosts: on('planCosts'),
+    // off unless turned on: it changes the person's file
+    planWriteBack: options.planWriteBack === true,
     t: STRINGS[languageOf(options.language)],
   }
 }
@@ -377,7 +380,11 @@ export const register: Register = (on, options) => {
   const settings = settingsOf(options)
   let pendingAgentTokens = 0
 
-  registerTasks(on, settings.t, { isGuiding: settings.planGuidance, isCosted: settings.planCosts })
+  registerTasks(on, settings.t, {
+    isGuiding: settings.planGuidance,
+    isCosted: settings.planCosts,
+    isWritingBack: settings.planWriteBack,
+  })
   registerHistory(on, settings.t, settings.history)
 
   on('session.start', async ($, e, next) => {
