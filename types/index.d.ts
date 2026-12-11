@@ -28,10 +28,12 @@ export type PlanMarks = { path: string; states: Record<string, TaskStatus> }
 
 // What a plan task took: from first seen under way (`startedAt`) to done
 // (`endedAt`), and the dollars and 5h-limit percent spent meanwhile.
-export type TaskCost = { startedAt: number; endedAt?: number; usd: number; five: number }
+// `lastAt`: the last spend counted to it; `isWarned`: told the person it stalled.
+export type TaskCost = { startedAt: number; endedAt?: number; usd: number; five: number; lastAt?: number; isWarned?: boolean }
 
 // The costs of one plan file's tasks, by the same keys as PlanMarks.
-export type PlanCosts = { path: string; tasks: Record<string, TaskCost> }
+// `doneAt`: when the person was told the whole plan is done
+export type PlanCosts = { path: string; tasks: Record<string, TaskCost>; doneAt?: number }
 
 // One day of use, summed over every session: "2026-10-19", local time.
 export type DayRecord = {

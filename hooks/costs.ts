@@ -34,7 +34,7 @@ export function syncClocks(costs: PlanCosts, shown: ShownTask[], now: number): P
 
 // A spend of `usd` dollars and `five` percent of the 5h limit, split between
 // the tasks under way. Nothing under way, nothing charged.
-export function charge(costs: PlanCosts, shown: ShownTask[], usd: number, five: number): PlanCosts {
+export function charge(costs: PlanCosts, shown: ShownTask[], usd: number, five: number, now?: number): PlanCosts {
   const active = shown.filter(one => one.status === 'in_progress' && costs.tasks[one.key])
   if (active.length === 0 || (usd <= 0 && five <= 0)) return costs
   const tasks = { ...costs.tasks }
@@ -45,9 +45,26 @@ export function charge(costs: PlanCosts, shown: ShownTask[], usd: number, five: 
       ...was,
       usd: was.usd + Math.max(usd, 0) / active.length,
       five: was.five + Math.max(five, 0) / active.length,
+      ...(now === undefined ? {} : { lastAt: now, isWarned: undefined }),
     }
   }
   return { ...costs, tasks }
+}
+
+// Tasks whose clocks stopped between two states: just done.
+export function finishedBetween(was: PlanCosts, next: PlanCosts): string[] {
+  return Object.keys(next.tasks).filter(key => next.tasks[key]?.endedAt !== undefined && was.tasks[key]?.endedAt === undefined)
+}
+
+// Tasks under way with nothing spent on them for `quietMs`, not told yet.
+export function stalled(costs: PlanCosts, shown: ShownTask[], now: number, quietMs: number): string[] {
+  return shown
+    .filter(one => one.status === 'in_progress')
+    .map(one => one.key)
+    .filter(key => {
+      const cost = costs.tasks[key]
+      return !!cost && !cost.isWarned && cost.endedAt === undefined && now - (cost.lastAt ?? cost.startedAt) >= quietMs
+    })
 }
 
 export function elapsed(cost: TaskCost, now: number): number {

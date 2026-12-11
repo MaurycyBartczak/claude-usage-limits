@@ -361,3 +361,32 @@ test('with write-back off (the default), the plan file is left as it is', async 
   await $.tool.call({ tool: 'mcp__usage-limits__plan_progress', task: 'A1', status: 'completed' } as never)
   expect(files[PLAN_PATH]).toBe(PLAN)
 })
+
+test('a notice when a task and the whole plan are done, and once when a task under way stalls', async ($, on) => {
+  engine(on, { [PLAN_PATH]: PLAN })
+  let now = 0
+  const toasts: string[] = []
+  on('clock.now', () => ({ value: now }) as never)
+  on('ui.toast', (_$, e) => {
+    toasts.push(String((e as { text?: unknown }).text ?? e))
+    return { value: undefined } as never
+  })
+  const report = (task: string, status: string) =>
+    $.tool.call({ tool: 'mcp__usage-limits__plan_progress', task, status } as never)
+  await $.command.run({ command: 'zadania', args: PLAN_PATH, origin: 'user', presentation: {} } as never)
+
+  await report('A1', 'in_progress')
+  now += 3 * 60_000
+  await report('A1', 'completed')
+  expect(toasts).toEqual(['✔ Task A1: Rezerwacja numeru (3 min)'])
+
+  await report('B1', 'in_progress')
+  now += 25 * 60_000
+  await report('B1', 'in_progress')
+  await report('B1', 'in_progress')
+  expect(toasts.slice(1)).toEqual(['„Task B1: Filtr widocznych” w toku, ale od 25 min nic się nie dzieje.'])
+
+  await report('B1', 'completed')
+  await report('O1', 'completed')
+  expect(toasts.slice(2)).toEqual(['✔ Task B1: Filtr widocznych (25 min)', 'Plan „Plan testowy — sklep” ukończony: 3 zadań, 28 min.'])
+})

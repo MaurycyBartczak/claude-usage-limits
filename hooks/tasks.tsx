@@ -1,8 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
-import type { LimitWindow, PlanCosts, PlanFile, PlanMarks, PlanTask, Task, TaskStatus } from '../types'
-import { charge, duration, elapsed, forecastPlan, syncClocks, usdText } from './costs'
+import type { LimitWindow, PlanCosts, PlanFile, PlanMarks, PlanTask, Task, TaskCost, TaskStatus } from '../types'
+import { charge, duration, elapsed, finishedBetween, forecastPlan, stalled, syncClocks, usdText } from './costs'
 import type { ShownTask } from './costs'
 import type { Strings } from './i18n'
 import {
@@ -143,6 +143,53 @@ function touch(path: string): void {
 // done yet gets its checkboxes ticked in the file (or a ✅ on its heading).
 let isWritingBack = false
 let isWriting = false
+// toasts when a task or the plan is done, and when a task stalls
+let isToasting = true
+let strings: Strings | null = null
+const QUIET_MS = 20 * 60_000
+
+function toast($: EngineInterface, text: string): void {
+  try {
+    void Promise.resolve($.ui.toast(text)).catch(() => undefined)
+  } catch {
+    // no surface to tell
+  }
+}
+
+function costText(cost: TaskCost | undefined, now: number): string {
+  if (!cost) return ''
+  return [duration(elapsed(cost, now)), cost.usd >= 0.005 ? usdText(cost.usd) : ''].filter(Boolean).join(' · ')
+}
+
+// Tells the person what just finished, and what has stalled.
+async function tell($: EngineInterface, shown: { file: PlanFile; keys: ShownTask[] }, was: PlanCosts, next: PlanCosts, now: number): Promise<PlanCosts> {
+  const t = strings
+  if (!isToasting || !t) return next
+  const titleOf = (key: string) => shown.file.tasks[shown.keys.findIndex(one => one.key === key)]?.title ?? key
+  for (const key of finishedBetween(was, next)) toast($, t.tasks.taskDone(titleOf(key), costText(next.tasks[key], now)))
+  const isAllDone = shown.keys.every(one => one.status === 'completed')
+  // reopened: it may be done again later
+  if (!isAllDone && next.doneAt !== undefined) next = { ...next, doneAt: undefined }
+  // told once, and only for a plan worked on here (a timed task), not one loaded done
+  if (isAllDone && next.doneAt === undefined && Object.keys(next.tasks).length > 0) {
+    next = { ...next, doneAt: now }
+    const timed = Object.values(next.tasks)
+    const usd = timed.reduce((sum, cost) => sum + cost.usd, 0)
+    const start = Math.min(...timed.map(cost => cost.startedAt))
+    const details = [timed.length > 0 ? duration(now - start) : '', usd >= 0.005 ? usdText(usd) : ''].filter(Boolean).join(' · ')
+    toast($, t.tasks.planDone(shown.file.title || (shown.file.path.split(/[\\/]/).pop() ?? ''), shown.keys.length, details))
+  }
+  const quiet = stalled(next, shown.keys, now, QUIET_MS)
+  if (quiet.length === 0) return next
+  const tasks = { ...next.tasks }
+  for (const key of quiet) {
+    const cost = tasks[key]
+    if (!cost) continue
+    toast($, t.tasks.stalled(titleOf(key), Math.round((now - (cost.lastAt ?? cost.startedAt)) / 60_000)))
+    tasks[key] = { ...cost, isWarned: true }
+  }
+  return { ...next, tasks }
+}
 
 async function writeBack($: EngineInterface, shown: { file: PlanFile; keys: ShownTask[] }): Promise<void> {
   if (!isWritingBack || isWriting) return
@@ -177,7 +224,9 @@ async function trackPlan($: EngineInterface): Promise<void> {
   const shown = await shownPlan($)
   if (!shown) return
   const was = await costsOf($, shown.file.path)
-  const next = syncClocks(was, shown.keys, await $.clock.now())
+  const now = await $.clock.now()
+  const synced = syncClocks(was, shown.keys, now)
+  const next = await tell($, shown, was, synced, now)
   if (next !== was) await keepCosts($, next)
   await writeBack($, shown).catch(() => undefined)
 }
@@ -189,8 +238,9 @@ export async function chargePlan($: EngineInterface, usd: number, five: number):
     const shown = await shownPlan($)
     if (!shown) return
     const was = await costsOf($, shown.file.path)
-    const clocked = syncClocks(was, shown.keys, await $.clock.now())
-    const next = charge(clocked, shown.keys, usd, five)
+    const now = await $.clock.now()
+    const clocked = syncClocks(was, shown.keys, now)
+    const next = charge(await tell($, shown, was, clocked, now), shown.keys, usd, five, now)
     if (next !== was) await keepCosts($, next)
   } catch {
     // the next spend tries again
@@ -444,14 +494,16 @@ export async function startTasks($: EngineInterface, t: Strings): Promise<void> 
 }
 
 // The /zadania pane: tasks Claude writes, an approved plan, a plan file.
-export type TaskOptions = { isGuiding: boolean; isCosted: boolean; isWritingBack: boolean }
+export type TaskOptions = { isGuiding: boolean; isCosted: boolean; isWritingBack: boolean; isToasting: boolean }
 
 export function registerTasks(
   on: On,
   t: Strings,
-  options: TaskOptions = { isGuiding: true, isCosted: true, isWritingBack: false },
+  options: TaskOptions = { isGuiding: true, isCosted: true, isWritingBack: false, isToasting: true },
 ): void {
   isWritingBack = options.isWritingBack
+  isToasting = options.isToasting
+  strings = t
   // While a plan is shown and not finished, the model is told to keep the
   // task list in step with it: the pane then follows work nobody narrates.
   on('prompt.compose', async ($, e, next) => {

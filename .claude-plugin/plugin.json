@@ -1,6 +1,6 @@
 {
   "name": "usage-limits",
-  "version": "0.10.0-beta.2",
+  "version": "0.10.0-beta.3",
   "description": "Band above the prompt showing 5-hour session and weekly usage limits, and a /zadania pane with the plan's tasks",
   "author": { "name": "MaurycyBartczak" },
   "types": "./types/index.d.ts",
@@ -71,6 +71,12 @@
       "title": "Odhaczaj zadania w pliku planu / Tick tasks in the plan file",
       "description": "Gdy zadanie planu jest zrobione, mod zaznacza jego checkboxy w pliku (- [x]), a zadaniu bez checkboxów dopisuje ✅ w nagłówku / When a plan task is done, the mod ticks its checkboxes in the file (- [x]), or adds ✅ to the heading of a task with none",
       "default": false
+    },
+    "planToasts": {
+      "type": "boolean",
+      "title": "Powiadomienia o zadaniach planu / Plan task notifications",
+      "description": "Powiadomienie, gdy zadanie lub cały plan jest gotowy, i gdy zadanie w toku od 20 min stoi / A notice when a task or the whole plan is done, and when a task under way has stalled for 20 min",
+      "default": true
     },
     "animations": {
       "type": "boolean",

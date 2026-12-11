@@ -1,7 +1,7 @@
 import { test, expect } from 'claude-code/testing'
 
 import type { PlanCosts } from '../types'
-import { charge, duration, forecastPlan, syncClocks, usdText } from './costs'
+import { charge, duration, finishedBetween, forecastPlan, stalled, syncClocks, usdText } from './costs'
 
 const MIN = 60_000
 
@@ -70,4 +70,20 @@ test('durations and dollars read short', () => {
   expect(duration(65 * MIN)).toBe('1 h 05 min')
   expect(usdText(0.842)).toBe('$0.84')
   expect(usdText(12.34)).toBe('$12.3')
+})
+
+test('what just finished, and what stalled: told once, until something is spent on it', () => {
+  const shown = [{ key: 'A1', status: 'in_progress' as const }]
+  const was: PlanCosts = { path: 'p.md', tasks: { A1: { startedAt: 0, usd: 0, five: 0 } } }
+  const done = syncClocks(was, [{ key: 'A1', status: 'completed' }], 5 * MIN)
+  expect(finishedBetween(was, done)).toEqual(['A1'])
+  expect(finishedBetween(done, done)).toEqual([])
+  expect(stalled(was, shown, 19 * MIN, 20 * MIN)).toEqual([])
+  expect(stalled(was, shown, 20 * MIN, 20 * MIN)).toEqual(['A1'])
+  const warned: PlanCosts = { ...was, tasks: { A1: { startedAt: 0, usd: 0, five: 0, isWarned: true } } }
+  expect(stalled(warned, shown, 40 * MIN, 20 * MIN)).toEqual([])
+  const busy = charge(warned, shown, 0.1, 0, 30 * MIN)
+  expect(busy.tasks.A1?.isWarned).toBeUndefined()
+  expect(stalled(busy, shown, 45 * MIN, 20 * MIN)).toEqual([])
+  expect(stalled(busy, shown, 50 * MIN, 20 * MIN)).toEqual(['A1'])
 })

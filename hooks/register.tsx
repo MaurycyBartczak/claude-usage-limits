@@ -69,6 +69,7 @@ type Settings = {
   planGuidance: boolean
   planCosts: boolean
   planWriteBack: boolean
+  planToasts: boolean
   t: Strings
 }
 
@@ -91,6 +92,7 @@ function settingsOf(options: PluginOptions): Settings {
     planCosts: on('planCosts'),
     // off unless turned on: it changes the person's file
     planWriteBack: options.planWriteBack === true,
+    planToasts: on('planToasts'),
     t: STRINGS[languageOf(options.language)],
   }
 }
@@ -384,6 +386,7 @@ export const register: Register = (on, options) => {
     isGuiding: settings.planGuidance,
     isCosted: settings.planCosts,
     isWritingBack: settings.planWriteBack,
+    isToasting: settings.planToasts,
   })
   registerHistory(on, settings.t, settings.history)
 

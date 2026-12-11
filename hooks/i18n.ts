@@ -33,6 +33,9 @@ export type Strings = {
     steps: (done: number, total: number) => string
     forecast: (tasks: number, time: string, usd: string, fivePercent: number | null) => string
     overLimit: (freePercent: number) => string
+    taskDone: (title: string, details: string) => string
+    planDone: (title: string, tasks: number, details: string) => string
+    stalled: (title: string, minutes: number) => string
     current: string
     empty: string[]
   }
@@ -85,6 +88,9 @@ export const STRINGS: Record<Language, Strings> = {
       forecast: (tasks, time, usd, five) =>
         `Reszta (${tasks}): ~${time} · ~${usd}${five === null ? '' : ` · ~${five}% limitu 5h`}`,
       overLimit: free => `Nie zmieści się w tym oknie 5h: zostało ${free}%.`,
+      taskDone: (title, details) => `✔ ${title}${details ? ` (${details})` : ''}`,
+      planDone: (title, tasks, details) => `Plan „${title}” ukończony: ${tasks} zadań${details ? `, ${details}` : ''}.`,
+      stalled: (title, minutes) => `„${title}” w toku, ale od ${minutes} min nic się nie dzieje.`,
       current: 'Bieżące zadania',
       empty: [
         'Brak zadań.',
@@ -138,6 +144,9 @@ export const STRINGS: Record<Language, Strings> = {
       forecast: (tasks, time, usd, five) =>
         `The rest (${tasks}): ~${time} · ~${usd}${five === null ? '' : ` · ~${five}% of the 5h limit`}`,
       overLimit: free => `It will not fit in this 5h window: ${free}% left.`,
+      taskDone: (title, details) => `✔ ${title}${details ? ` (${details})` : ''}`,
+      planDone: (title, tasks, details) => `Plan "${title}" done: ${tasks} tasks${details ? `, ${details}` : ''}.`,
+      stalled: (title, minutes) => `"${title}" is under way, but nothing has happened for ${minutes} min.`,
       current: 'Current tasks',
       empty: [
         'No tasks yet.',
