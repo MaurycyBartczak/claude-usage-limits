@@ -2,6 +2,8 @@ import type { Plan, PlanTask, Task, TaskStatus } from '../types'
 
 const MAX_STEPS = 40
 const MAX_TASKS = 200
+// steps counted in one file: far past any plan, short of costing time
+const MAX_STEPS_ALL = 20_000
 
 // ── Text ────────────────────────────────────────────────────────────────────
 
@@ -19,6 +21,13 @@ function plain(text: string): string {
 
 function clean(text: string): string {
   return plain(text.replace(/^\[[ xX]\]\s*/, ''))
+}
+
+// Appends in place: a list copied on every add would cost quadratic time.
+function pushTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const list = map.get(key)
+  if (list) list.push(value)
+  else map.set(key, [value])
 }
 
 // ── Marks: how a line says it is done, under way or open ────────────────────
@@ -331,7 +340,7 @@ function byHeadings(lexed: Lexed, steps: Step[]): { tasks: PlanTask[]; shape: Pl
   const under = new Map<number, Step[]>()
   for (const step of steps) {
     for (let at = entries[step.entry]?.heading ?? -1; at >= 0; at = headings[at]?.parent ?? -1) {
-      under.set(at, [...(under.get(at) ?? []), step])
+      pushTo(under, at, step)
     }
   }
   const stepsUnder = (h: number) => under.get(h) ?? []
@@ -339,7 +348,7 @@ function byHeadings(lexed: Lexed, steps: Step[]): { tasks: PlanTask[]; shape: Pl
   const holding = new Map<number, number[]>() // level → headings holding steps or a mark
   headings.forEach((heading, h) => {
     if (heading.mark !== null || stepsUnder(h).length > 0) {
-      holding.set(heading.level, [...(holding.get(heading.level) ?? []), h])
+      pushTo(holding, heading.level, h)
     }
   })
 
@@ -370,12 +379,12 @@ function byHeadings(lexed: Lexed, steps: Step[]): { tasks: PlanTask[]; shape: Pl
     // no steps anywhere: headings named like tasks ("Task 3", "Etap 2"), else numbered ones
     const byLevel = new Map<number, number[]>()
     headings.forEach((heading, h) => {
-      if (isTaskWord(heading.title)) byLevel.set(heading.level, [...(byLevel.get(heading.level) ?? []), h])
+      if (isTaskWord(heading.title)) pushTo(byLevel, heading.level, h)
     })
     if (![...byLevel.values()].some(list => list.length >= 2)) {
       byLevel.clear()
       headings.forEach((heading, h) => {
-        if (taskId(heading.title)) byLevel.set(heading.level, [...(byLevel.get(heading.level) ?? []), h])
+        if (taskId(heading.title)) pushTo(byLevel, heading.level, h)
       })
     }
     chosen = []
@@ -396,7 +405,7 @@ function byHeadings(lexed: Lexed, steps: Step[]): { tasks: PlanTask[]; shape: Pl
   for (const step of steps) {
     if (covered(step)) continue
     const h = entries[step.entry]?.heading ?? -1
-    leftover.set(h, [...(leftover.get(h) ?? []), step])
+    pushTo(leftover, h, step)
   }
   if (shape !== 'none') {
     for (const [h, list] of leftover) {
@@ -420,7 +429,7 @@ function byList(lexed: Lexed, steps: Step[]): PlanTask[] {
   const groups = new Map<number, Step[]>()
   for (const step of steps) {
     const root = entries[step.entry]?.isTable ? step.entry : rootOf(step.entry)
-    groups.set(root, [...(groups.get(root) ?? []), step])
+    pushTo(groups, root, step)
   }
   return [...groups.entries()]
     .sort(([a], [b]) => a - b)
@@ -441,7 +450,7 @@ function byList(lexed: Lexed, steps: Step[]): PlanTask[] {
 // named like tasks with no checkboxes at all. Code blocks are skipped.
 export function parsePlanFile(markdown: string): ParsedPlanFile {
   const lexed = lex(markdown)
-  const steps = stepsOf(lexed.entries)
+  const steps = stepsOf(lexed.entries).slice(0, MAX_STEPS_ALL)
   const fromHeadings = byHeadings(lexed, steps)
   let tasks = fromHeadings.tasks
   let shape = fromHeadings.shape
@@ -605,7 +614,7 @@ export function mergeTasks(plan: PlanTask[], session: Task[]): { tasks: PlanTask
     if (at === undefined) {
       rest.push(one)
     } else {
-      matched.set(at, [...(matched.get(at) ?? []), one.status])
+      pushTo(matched, at, one.status)
     }
   }
 
@@ -833,7 +842,9 @@ export const PROGRESS_TOOL = 'mcp__usage-limits__plan_progress'
 
 // A path as the prompt may carry it: one line, no control characters, capped.
 function promptSafePath(path: string): string {
-  const flat = path.replace(/[\u0000-\u001f\u007f\u2028\u2029`]/g, '').trim()
+  // letters, digits, spaces and path punctuation only: nothing else (control,
+  // bidi or zero-width characters, backticks, newlines) reaches the prompt
+  const flat = path.replace(/[^\p{L}\p{N} /\\:._~()[\]+,@#&'-]/gu, '').trim()
   return flat.length > 260 ? `…${flat.slice(-259)}` : flat
 }
 
