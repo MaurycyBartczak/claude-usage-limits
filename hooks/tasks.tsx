@@ -194,7 +194,9 @@ async function openPane($: EngineInterface, t: Strings): Promise<boolean> {
   return (await $.ui.open({ id: PANE, title: t.tasks.paneTitle })).isPlaced
 }
 
-type Adoption = 'written' | 'read' | 'approved'
+// written/read: a file Claude touched; ledger: the plan a ledger names (held
+// to the same test of looking like a plan); approved: plan mode's own file
+type Adoption = 'written' | 'read' | 'ledger' | 'approved'
 
 // A markdown file Claude wrote, edited or read becomes the shown plan when it
 // looks like one (tasks whose progress can be followed). One it only read
@@ -211,9 +213,8 @@ async function adoptPlanFile($: EngineInterface, t: Strings, path: string, how: 
   const parsed = parsePlanFile(text)
   const isPlan = how === 'approved' ? parsed.tasks.length >= MIN_PLAN_TASKS : looksLikePlan(parsed, path)
   if (!isPlan) return
-  if (how === 'read' && before && !/plan/i.test(path.replace(/\\/g, '/')) && before.tasks.some(task => taskStatus(task) !== 'completed')) {
-    return
-  }
+  // a file Claude only read never pushes aside a plan still under way
+  if (how === 'read' && before && before.tasks.some(task => taskStatus(task) !== 'completed')) return
   const loaded = await loadPlanFile($, path, knownLedger)
   await update($, planFile, () => loaded, { lasts: 'transcript' })
   await recallMarks($, path)
@@ -236,27 +237,35 @@ async function adoptLedger($: EngineInterface, t: Strings, ledgerPath: string): 
     await update($, planFile, () => fresh, { lasts: 'transcript' })
     return
   }
+  // the plan it names is loaded only in place of none, or of a finished one
+  if (loaded && loaded.tasks.some(task => taskStatus(task) !== 'completed')) return
   const named = ledgerPlan(text)
-  if (!named) return
+  if (!named || !/\.(md|markdown)$/i.test(named)) return
   for (const candidate of planCandidates(ledgerPath, named)) {
     const isThere = await $.fs.exists(candidate).catch(() => false)
     if (isThere) {
-      await adoptPlanFile($, t, candidate, 'approved', ledgerPath).catch(() => undefined)
+      await adoptPlanFile($, t, candidate, 'ledger', ledgerPath).catch(() => undefined)
       return
     }
   }
 }
 
-// Ledgers a tool call names (a write or an append to one, the folder
-// sdd-workspace prints): kept for findLedger, and each one followed.
-async function noteLedgers($: EngineInterface, t: Strings, found: string[]): Promise<void> {
+// Ledgers a tool call names: kept for findLedger, which takes one only as
+// the shown plan's own. One Claude named itself (a write, an append, a path
+// it passed) is followed too and may load the plan it names; one only seen in
+// a tool's output (the folder sdd-workspace prints) is not.
+async function noteLedgers($: EngineInterface, t: Strings, found: string[], isNamedByClaude: boolean): Promise<void> {
   if (found.length === 0) return
   const known = await read($, ledgers)
   const fresh = found.filter(path => /^([A-Za-z]:)?\//.test(path.replace(/\\/g, '/')) && !known.some(one => samePath(one, path)))
   if (fresh.length > 0) {
     await update($, ledgers, list => [...list, ...fresh].slice(-MAX_LEDGERS), { lasts: 'transcript' })
   }
-  for (const path of found) await adoptLedger($, t, path).catch(() => undefined)
+  if (isNamedByClaude) {
+    for (const path of found) await adoptLedger($, t, path).catch(() => undefined)
+  } else if (await read($, planFile)) {
+    await refreshPlanFile($)
+  }
 }
 
 // Every string in a value, joined: where a path may hide in a tool's input or result.
@@ -306,7 +315,7 @@ export function registerTasks(on: On, t: Strings, options: TaskOptions = { isGui
     try {
       const file = await read($, planFile)
       if (!file || file.tasks.length === 0 || file.tasks.every(task => taskStatus(task) === 'completed')) return composed
-      const text = planGuide(file.path, file.title, file.tasks)
+      const text = planGuide(file.path)
       return { sections: [...composed.sections, { id: 'usage-limits:plan', text, scope: 'session' as const }] }
     } catch {
       return composed
@@ -469,11 +478,9 @@ export function registerTasks(on: On, t: Strings, options: TaskOptions = { isGui
   on('tool.call', { tool: /^(Bash|PowerShell|Write|Edit|MultiEdit|Read)$/ }, async ($, e, next) => {
     const ran = await next(e)
     if (ran.deny === undefined) {
-      const text = [...stringsOf(e), ...stringsOf((ran as { result?: unknown }).result)].join('\n')
-      if (/sdd[\\/]/.test(text)) {
-        const found = [...ledgersIn(text), ...ledgerPathsIn(text)]
-        await noteLedgers($, t, [...new Set(found)])
-      }
+      const ledgersOf = (text: string) => (/sdd[\\/]/.test(text) ? [...new Set([...ledgersIn(text), ...ledgerPathsIn(text)])] : [])
+      await noteLedgers($, t, ledgersOf(stringsOf(e).join('\n')), true)
+      await noteLedgers($, t, ledgersOf(stringsOf((ran as { result?: unknown }).result).join('\n')), false)
     }
     return ran
   }).catch(($, e, next) => next(e))

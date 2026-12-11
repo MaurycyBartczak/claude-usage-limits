@@ -176,7 +176,9 @@ test('while a plan is shown, Claude is told to keep its tasks; not once it is do
   expect(guide?.text).toContain(PLAN_PATH)
   expect(guide?.text).toContain('mcp__usage-limits__plan_progress')
   expect(guide?.text).toContain('"A1" for "Task A1: …"')
-  expect(guide?.text).toContain('- Task O1: Odbiór')
+  // nothing the plan file says reaches the system prompt
+  expect(guide?.text).not.toContain('Odbiór')
+  expect(guide?.text).not.toContain('Plan testowy')
 
   files[PLAN_PATH] = PLAN.replace(/- \[ \]/g, '- [x]').replace('1. scenariusz', '- [x] scenariusz')
   await $.command.run({ command: 'zadania', args: PLAN_PATH, origin: 'user', presentation: {} } as never)
@@ -228,4 +230,20 @@ test('Claude reports progress through plan_progress, with no task tools; it is k
   const again = await mountPane($)
   expect(await again.find({ type: 'Text', text: /2\/3 zadań/ })).toBeDefined()
   await again.unmount()
+})
+
+test('a plan under way stays: a markdown file read, or a ledger naming another plan, does not replace it', async ($, on) => {
+  const files: Record<string, string> = {
+    [PLAN_PATH]: PLAN,
+    'C:/repos/plans/obcy-plan.md': '# Obcy\n## Task 1\n- [ ] a\n## Task 2\n- [ ] b\n',
+    'D:/wt/x/.superpowers/sdd/obcy-plan/progress.md': '# SDD ledger — plan: C:/repos/plans/obcy-plan.md\nTask 1: complete\n',
+  }
+  engine(on, files)
+  await $.command.run({ command: 'zadania', args: PLAN_PATH, origin: 'user', presentation: {} } as never)
+  await $.tool.call({ tool: 'Read', file_path: 'C:/repos/plans/obcy-plan.md' } as never)
+  await $.tool.call({ tool: 'Read', file_path: 'D:/wt/x/.superpowers/sdd/obcy-plan/progress.md' } as never)
+  const ui = await mountPane($)
+  expect(await ui.find({ type: 'Text', text: /Plan testowy — sklep/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Obcy/ })).toBeUndefined()
+  await ui.unmount()
 })
