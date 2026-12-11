@@ -1,7 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
-import type { PlanFile, PlanMarks, Task, TaskStatus } from '../types'
+import type { LimitWindow, PlanCosts, PlanFile, PlanMarks, PlanTask, Task, TaskStatus } from '../types'
+import { charge, duration, elapsed, forecastPlan, syncClocks, usdText } from './costs'
+import type { ShownTask } from './costs'
 import type { Strings } from './i18n'
 import {
   applyLedger,
@@ -43,6 +45,11 @@ const MAX_LEDGERS = 20
 const marks = atom({ plugin: 'usage-limits', key: 'marks' } as const, null)
 // plans whose marks are kept across sessions, the newest last
 const MAX_KEPT_PLANS = 20
+// what the shown plan's tasks took (time, dollars, 5h percent)
+const costs = atom({ plugin: 'usage-limits', key: 'costs' } as const, null)
+// the bars' figures, read for the plan's forecast
+const windows = atom({ plugin: 'usage-limits', key: 'windows' } as const, [])
+const calibUsd = atom({ plugin: 'usage-limits', key: 'calibUsd' } as const, {})
 
 type KeptMarks = Array<{ path: string; states: Record<string, TaskStatus> }>
 
@@ -61,6 +68,81 @@ async function recallMarks($: EngineInterface, path: string): Promise<void> {
   if (shown && samePath(shown.path, path)) return
   const kept = (await keptMarks($)).find(one => samePath(one.path, path))
   await update($, marks, () => ({ path, states: kept?.states ?? {} }), { lasts: 'transcript' })
+  await recallCosts($, path)
+}
+
+type KeptCosts = PlanCosts[]
+
+async function keptCosts($: EngineInterface): Promise<KeptCosts> {
+  try {
+    const kept = (await $.store.get('planCosts')) as KeptCosts | undefined
+    return Array.isArray(kept) ? kept : []
+  } catch {
+    return []
+  }
+}
+
+// A plan shown anew takes what its tasks took before, in any session.
+async function recallCosts($: EngineInterface, path: string): Promise<void> {
+  const shown = await read($, costs)
+  if (shown && samePath(shown.path, path)) return
+  const kept = (await keptCosts($)).find(one => samePath(one.path, path))
+  await update($, costs, () => ({ path, tasks: kept?.tasks ?? {} }), { lasts: 'transcript' })
+}
+
+async function keepCosts($: EngineInterface, next: PlanCosts): Promise<void> {
+  await update($, costs, () => next, { lasts: 'transcript' })
+  try {
+    const kept = (await keptCosts($)).filter(one => !samePath(one.path, next.path))
+    await $.store.set('planCosts', [...kept, next].slice(-MAX_KEPT_PLANS))
+  } catch {
+    // the session keeps it
+  }
+}
+
+// The shown plan's tasks as the pane draws them: the file's, ticked by the
+// session's task list and by what the model reported.
+async function shownPlan($: EngineInterface): Promise<{ file: PlanFile; tasks: PlanTask[]; rest: Task[]; keys: ShownTask[] } | null> {
+  const file = await read($, planFile)
+  if (!file) return null
+  const reported = await read($, marks)
+  const states = reported && samePath(reported.path, file.path) ? reported.states : {}
+  const merged = mergeTasks(file.tasks, await read($, tasks))
+  const planTasks = applyMarks(merged.tasks, states)
+  const keys = planTasks.map((task, i) => ({ key: markKey(file.tasks, i), status: taskStatus(task) }))
+  return { file, tasks: planTasks, rest: merged.rest, keys }
+}
+
+// The shown plan's costs, started when a plan is shown that has none.
+async function costsOf($: EngineInterface, path: string): Promise<PlanCosts> {
+  const was = await read($, costs)
+  if (was && samePath(was.path, path)) return was
+  await recallCosts($, path)
+  return (await read($, costs)) ?? { path, tasks: {} }
+}
+
+// Starts and stops the clocks of the shown plan's tasks as they change.
+async function trackPlan($: EngineInterface): Promise<void> {
+  const shown = await shownPlan($)
+  if (!shown) return
+  const was = await costsOf($, shown.file.path)
+  const next = syncClocks(was, shown.keys, await $.clock.now())
+  if (next !== was) await keepCosts($, next)
+}
+
+// A spend the bars saw (dollars, and 5h percent from a reading of this
+// session's own): it goes to the shown plan's tasks under way.
+export async function chargePlan($: EngineInterface, usd: number, five: number): Promise<void> {
+  try {
+    const shown = await shownPlan($)
+    if (!shown) return
+    const was = await costsOf($, shown.file.path)
+    const clocked = syncClocks(was, shown.keys, await $.clock.now())
+    const next = charge(clocked, shown.keys, usd, five)
+    if (next !== was) await keepCosts($, next)
+  } catch {
+    // the next spend tries again
+  }
 }
 
 // Records a task's state, for this session and the next ones.
@@ -287,6 +369,8 @@ export async function startTasks($: EngineInterface, t: Strings): Promise<void> 
   })
   $.clock.every(WATCH_MS, () => {
     void refreshPlanFile($)
+      .then(() => trackPlan($))
+      .catch(() => undefined)
   })
   await $.tool.register({
     name: 'plan_progress',
@@ -304,9 +388,9 @@ export async function startTasks($: EngineInterface, t: Strings): Promise<void> 
 }
 
 // The /zadania pane: tasks Claude writes, an approved plan, a plan file.
-export type TaskOptions = { isGuiding: boolean }
+export type TaskOptions = { isGuiding: boolean; isCosted: boolean }
 
-export function registerTasks(on: On, t: Strings, options: TaskOptions = { isGuiding: true }): void {
+export function registerTasks(on: On, t: Strings, options: TaskOptions = { isGuiding: true, isCosted: true }): void {
   // While a plan is shown and not finished, the model is told to keep the
   // task list in step with it: the pane then follows work nobody narrates.
   on('prompt.compose', async ($, e, next) => {
@@ -332,6 +416,7 @@ export function registerTasks(on: On, t: Strings, options: TaskOptions = { isGui
         const reported = shown && file && samePath(shown.path, file.path) ? shown.states[id] : undefined
         if (file && reported === undefined) await setMark($, file.path, id, 'in_progress')
       }
+      await trackPlan($).catch(() => undefined)
     }
     return ran
   }).catch(($, e, next) => next(e))
@@ -352,6 +437,7 @@ export function registerTasks(on: On, t: Strings, options: TaskOptions = { isGui
       return { result: `No task "${ref}" in the plan ${file.path}. Its tasks: ${names}` }
     }
     const saved = await setMark($, file.path, markKey(file.tasks, at), status)
+    await trackPlan($).catch(() => undefined)
     const shown = applyMarks(file.tasks, saved.states)
     const done = shown.filter(task => taskStatus(task) === 'completed').length
     return { result: `${file.tasks[at]?.title ?? ref}: ${status}. ${done}/${shown.length} plan tasks done.` }
@@ -400,6 +486,7 @@ export function registerTasks(on: On, t: Strings, options: TaskOptions = { isGui
         activeForm: todo.activeForm,
       }))
       await update($, tasks, () => list, { lasts: 'transcript' })
+      await trackPlan($).catch(() => undefined)
     }
     return ran
   }).catch(($, e, next) => next(e))
@@ -435,6 +522,7 @@ export function registerTasks(on: On, t: Strings, options: TaskOptions = { isGui
             : one,
         )
       }, { lasts: 'transcript' })
+      await trackPlan($).catch(() => undefined)
     }
     return ran
   }).catch(($, e, next) => next(e))
@@ -487,15 +575,29 @@ export function registerTasks(on: On, t: Strings, options: TaskOptions = { isGui
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
-    const session = await read($, tasks)
     const current = await read($, plan)
-    const file = await read($, planFile)
     // the session's tasks tick the plan's; the ones it has no task for stay below
-    const reported = await read($, marks)
-    const states = file && reported && samePath(reported.path, file.path) ? reported.states : {}
-    const merged = file ? mergeTasks(file.tasks, session) : { tasks: [], rest: session }
-    const planTasks = applyMarks(merged.tasks, states)
-    const list = merged.rest
+    const shown = await shownPlan($)
+    const file = shown?.file ?? null
+    const planTasks = shown?.tasks ?? []
+    const list = shown ? shown.rest : await read($, tasks)
+    const spent = await read($, costs)
+    const isTaken = options.isCosted && file && spent && samePath(spent.path, file.path) && Object.keys(spent.tasks).length > 0
+    const taken = isTaken ? spent : null
+    const now = taken ? await $.clock.now() : 0
+    const fiveWindow = (await read($, windows)).find((w: LimitWindow) => w.kind === 'five_hour')
+    const ahead =
+      taken && shown
+        ? forecastPlan(taken, shown.keys, now, fiveWindow?.percentUsed ?? null, (await read($, calibUsd)).five_hour)
+        : null
+    // "12 min · $0.84" for a task started, measured while it ran
+    const costLine = (i: number) => {
+      const cost = taken && shown ? taken.tasks[shown.keys[i]?.key ?? ''] : undefined
+      if (!cost) return ''
+      const parts = [duration(elapsed(cost, now))]
+      if (cost.usd >= 0.005) parts.push(usdText(cost.usd))
+      return ` ${parts.join(' · ')}`
+    }
     const stepsDone = planTasks.reduce((n, task) => n + task.done, 0)
     const stepsTotal = planTasks.reduce((n, task) => n + task.total, 0)
     const width = Math.max(e.props.bodyColumns, 20)
@@ -519,6 +621,21 @@ export function registerTasks(on: On, t: Strings, options: TaskOptions = { isGui
         </Text>
         {progress(planTasks.filter(task => taskStatus(task) === 'completed').length, planTasks.length, t.tasks.tasksDone)}
         {stepsTotal > 0 ? <Text dimColor>{t.tasks.steps(stepsDone, stepsTotal)}</Text> : null}
+        {ahead ? (
+          <Text dimColor wrap="wrap">
+            {t.tasks.forecast(
+              ahead.remaining,
+              duration(ahead.ms),
+              usdText(ahead.usd),
+              ahead.five === null ? null : Math.max(Math.round(ahead.five), 1),
+            )}
+          </Text>
+        ) : null}
+        {ahead && ahead.fits === false ? (
+          <Text color="warning" wrap="wrap">
+            {t.tasks.overLimit(Math.max(Math.round(100 - (fiveWindow?.percentUsed ?? 0)), 0))}
+          </Text>
+        ) : null}
         {planTasks.map((task, i) => {
           const status = taskStatus(task)
           return (
@@ -538,6 +655,7 @@ export function registerTasks(on: On, t: Strings, options: TaskOptions = { isGui
                   </Text>
                 )}
               </Box>
+              {costLine(i) ? <Text dimColor>{costLine(i)}</Text> : null}
               {task.total > 0 ? <Text dimColor>{` ${task.done}/${task.total}`}</Text> : null}
             </Box>
           )

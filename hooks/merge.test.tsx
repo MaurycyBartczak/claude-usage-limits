@@ -247,3 +247,53 @@ test('a plan under way stays: a markdown file read, or a ledger naming another p
   expect(await ui.find({ type: 'Text', text: /Obcy/ })).toBeUndefined()
   await ui.unmount()
 })
+
+test('each plan task shows its time and cost, and the rest of the plan is forecast against the 5h limit', async ($, on) => {
+  const OTHER = 'C:/repos/docs/plans/inny.md'
+  const files: Record<string, string> = { [PLAN_PATH]: PLAN }
+  engine(on, files)
+  let now = 1_000_000
+  on('clock.now', () => ({ value: now }) as never)
+  on('ui.toast', () => ({ value: undefined }) as never)
+  on('session.measure', (_$, e) => ({ changed: e.changed }))
+  // the engine's figures as the bars take them: the session's cost, its own 5h reading
+  const measure = (usd: number, percent?: number) =>
+    $.session.measure({
+      context: { window: 200000 } as never,
+      rateLimits: percent === undefined ? [] : [{ kind: 'five_hour', percentUsed: percent }],
+      cost: { usd },
+      changed: percent === undefined ? ['cost'] : ['cost', 'rateLimits'],
+    })
+  const report = (task: string, status: string) =>
+    $.tool.call({ tool: 'mcp__usage-limits__plan_progress', task, status } as never)
+  await $.command.run({ command: 'zadania', args: PLAN_PATH, origin: 'user', presentation: {} } as never)
+  await measure(0, 40)
+
+  await report('A1', 'in_progress')
+  now += 12 * 60_000
+  await measure(0.84, 43)
+  await report('A1', 'completed')
+  await report('B1', 'in_progress')
+  now += 2 * 60_000
+  await measure(1.04)
+  // spent with no task under way: no task's
+  await report('B1', 'pending')
+  await measure(2)
+  await report('B1', 'in_progress')
+
+  const ui = await mountPane($)
+  expect(await ui.find({ type: 'Text', text: / 12 min · \$0\.84/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: / 2 min · \$0\.20/ })).toBeDefined()
+  // B1 and O1 left: 2 × 12 min less B1's 2, 2 × $0.84 less $0.20; at the
+  // $0.28 a percent the bars learned ($0.84 for 3 points), ~5% of the 5h limit
+  expect(await ui.find({ type: 'Text', text: /Reszta \(2\): ~22 min · ~\$1\.48 · ~5% limitu 5h/ })).toBeDefined()
+  await ui.unmount()
+
+  // kept in the store: another plan in between, then this one again
+  files[OTHER] = '# Inny\n## Task 1\n- [ ] a\n## Task 2\n- [ ] b\n'
+  await $.command.run({ command: 'zadania', args: OTHER, origin: 'user', presentation: {} } as never)
+  await $.command.run({ command: 'zadania', args: PLAN_PATH, origin: 'user', presentation: {} } as never)
+  const again = await mountPane($)
+  expect(await again.find({ type: 'Text', text: / 12 min · \$0\.84/ })).toBeDefined()
+  await again.unmount()
+})

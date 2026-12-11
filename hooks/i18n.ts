@@ -31,6 +31,8 @@ export type Strings = {
     cannotLoad: (path: string, reason: string) => string
     tasksDone: string
     steps: (done: number, total: number) => string
+    forecast: (tasks: number, time: string, usd: string, fivePercent: number | null) => string
+    overLimit: (freePercent: number) => string
     current: string
     empty: string[]
   }
@@ -80,6 +82,9 @@ export const STRINGS: Record<Language, Strings> = {
       cannotLoad: (path, reason) => `Nie mogę wczytać pliku ${path}: ${reason}`,
       tasksDone: 'zadań',
       steps: (done, total) => `kroki: ${done}/${total}`,
+      forecast: (tasks, time, usd, five) =>
+        `Reszta (${tasks}): ~${time} · ~${usd}${five === null ? '' : ` · ~${five}% limitu 5h`}`,
+      overLimit: free => `Nie zmieści się w tym oknie 5h: zostało ${free}%.`,
       current: 'Bieżące zadania',
       empty: [
         'Brak zadań.',
@@ -130,6 +135,9 @@ export const STRINGS: Record<Language, Strings> = {
       cannotLoad: (path, reason) => `Cannot load ${path}: ${reason}`,
       tasksDone: 'tasks',
       steps: (done, total) => `steps: ${done}/${total}`,
+      forecast: (tasks, time, usd, five) =>
+        `The rest (${tasks}): ~${time} · ~${usd}${five === null ? '' : ` · ~${five}% of the 5h limit`}`,
+      overLimit: free => `It will not fit in this 5h window: ${free}% left.`,
       current: 'Current tasks',
       empty: [
         'No tasks yet.',

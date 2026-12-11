@@ -7,7 +7,7 @@ import type { Alert } from './alerts'
 import { tokens } from './format'
 import { STRINGS, languageOf } from './i18n'
 import type { Strings } from './i18n'
-import { registerTasks, startTasks } from './tasks'
+import { chargePlan, registerTasks, startTasks } from './tasks'
 import {
   addCost,
   addLimits,
@@ -67,6 +67,7 @@ type Settings = {
   history: boolean
   estimate: boolean
   planGuidance: boolean
+  planCosts: boolean
   t: Strings
 }
 
@@ -86,6 +87,7 @@ function settingsOf(options: PluginOptions): Settings {
     history: on('history'),
     estimate: on('estimate'),
     planGuidance: on('planGuidance'),
+    planCosts: on('planCosts'),
     t: STRINGS[languageOf(options.language)],
   }
 }
@@ -302,6 +304,7 @@ async function takeCost($: EngineInterface, settings: Settings, usd: number): Pr
     const at = await $.clock.now()
     await storeDays($, all => addCost(all, at, usd - before))
   }
+  if (settings.planCosts && before !== null && usd > before) await chargePlan($, usd - before, 0)
   await showLive($)
 }
 
@@ -322,6 +325,12 @@ async function takeOwn($: EngineInterface, settings: Settings, limits: LimitWind
     } catch {
       // the session keeps what it learned
     }
+  }
+  // what this session's own reading moved the 5h window by, in the same window
+  const wasFive = lastOwnWindows.find(w => w.kind === 'five_hour')
+  const isFive = limits.find(w => w.kind === 'five_hour')
+  if (settings.planCosts && wasFive && isFive && wasFive.resetsAt === isFive.resetsAt && isFive.percentUsed > wasFive.percentUsed) {
+    await chargePlan($, 0, isFive.percentUsed - wasFive.percentUsed)
   }
   lastOwnWindows = limits
   sinceReading = 0
@@ -368,7 +377,7 @@ export const register: Register = (on, options) => {
   const settings = settingsOf(options)
   let pendingAgentTokens = 0
 
-  registerTasks(on, settings.t, { isGuiding: settings.planGuidance })
+  registerTasks(on, settings.t, { isGuiding: settings.planGuidance, isCosted: settings.planCosts })
   registerHistory(on, settings.t, settings.history)
 
   on('session.start', async ($, e, next) => {

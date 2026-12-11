@@ -26,6 +26,13 @@ export type PlanFile = {
 // dispatched for "Task A1"), by task id or title, for one plan file.
 export type PlanMarks = { path: string; states: Record<string, TaskStatus> }
 
+// What a plan task took: from first seen under way (`startedAt`) to done
+// (`endedAt`), and the dollars and 5h-limit percent spent meanwhile.
+export type TaskCost = { startedAt: number; endedAt?: number; usd: number; five: number }
+
+// The costs of one plan file's tasks, by the same keys as PlanMarks.
+export type PlanCosts = { path: string; tasks: Record<string, TaskCost> }
+
 // One day of use, summed over every session: "2026-10-19", local time.
 export type DayRecord = {
   day: string
@@ -48,6 +55,7 @@ declare module 'claude-code' {
       planFile: PlanFile | null
       ledgers: string[]
       marks: PlanMarks | null
+      costs: PlanCosts | null
       days: DayRecord[]
       readingAt: number | null
       calib: Record<string, number>
