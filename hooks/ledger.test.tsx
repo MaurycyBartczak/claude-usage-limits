@@ -11,7 +11,7 @@ import {
   parseLedger,
   parsePlanFile,
   planCandidates,
-  taskNumber,
+  taskId,
   taskStatus,
 } from './plan'
 
@@ -47,7 +47,8 @@ const PANE_PROPS = {
   view: {},
 } as never
 
-const norm = (p: string) => p.replace(/\\/g, '/')
+// a path as the files are keyed: Windows resolves /repo to C:/repo
+const norm = (p: string) => p.replace(/\\/g, '/').replace(/^[A-Za-z]:(?=\/)/, '')
 
 // The engine's side: files in memory, folders listed from them, the session
 // in `cwd`, panes that open.
@@ -95,11 +96,11 @@ const load = (path: string) => ({ command: 'zadania', args: path, origin: 'user'
 test('the ledger marks done and started tasks over unticked checkboxes', async () => {
   const tasks = applyLedger(parsePlanFile(PLAN).tasks, parseLedger(LEDGER))
   expect(tasks.map(taskStatus)).toEqual(['completed', 'in_progress', 'pending'])
-  expect(tasks[0]).toEqual({ title: 'Task 1: Opcja w konfiguracji', done: 2, total: 2, status: 'completed' })
+  expect(tasks[0]).toEqual({ title: 'Task 1: Opcja w konfiguracji', id: '1', done: 2, total: 2, status: 'completed' })
 
-  expect(taskNumber('Task 12: Linia')).toBe(12)
-  expect(taskNumber('Zadanie 3 — coś')).toBe(3)
-  expect(taskNumber('Global Constraints')).toBeNull()
+  expect(taskId('Task 12: Linia')).toBe('12')
+  expect(taskId('Zadanie 3 — coś')).toBe('3')
+  expect(taskId('Global Constraints')).toBeNull()
 })
 
 test('where a ledger may be, and whose it is', async () => {

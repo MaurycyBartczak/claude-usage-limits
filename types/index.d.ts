@@ -8,8 +8,10 @@ export type Task = { id: string; subject: string; status: TaskStatus; activeForm
 
 export type Plan = { title: string; steps: string[] }
 
-// `status`: what the plan's progress ledger says, over the checkboxes
-export type PlanTask = { title: string; done: number; total: number; status?: TaskStatus }
+// `id`: the id the title names ("Task A1" → "A1"), matched against the
+// session's tasks and the ledger; `status`: what those or a mark on the
+// heading say, over the checkboxes
+export type PlanTask = { title: string; id?: string; done: number; total: number; status?: TaskStatus }
 
 export type PlanFile = {
   path: string
@@ -19,6 +21,10 @@ export type PlanFile = {
   ledgerPath?: string | null
   ledgerMtimeMs?: number
 }
+
+// What the model reported on a plan's tasks (plan_progress, a subagent
+// dispatched for "Task A1"), by task id or title, for one plan file.
+export type PlanMarks = { path: string; states: Record<string, TaskStatus> }
 
 // One day of use, summed over every session: "2026-10-19", local time.
 export type DayRecord = {
@@ -40,6 +46,8 @@ declare module 'claude-code' {
       tasks: Task[]
       plan: Plan | null
       planFile: PlanFile | null
+      ledgers: string[]
+      marks: PlanMarks | null
       days: DayRecord[]
       readingAt: number | null
       calib: Record<string, number>

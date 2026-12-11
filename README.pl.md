@@ -48,9 +48,19 @@ kroki: 4/13
 ○ Task 3: Tłumaczenia                 0/2
 ```
 
-- Śledzi zadania, które Claude tworzy w trakcie pracy (`TodoWrite`, `TaskCreate`, `TaskUpdate`).
-- Sam wczytuje plik planu, gdy Claude go zapisze, edytuje albo otworzy: plik `.md` z co najmniej dwoma nagłówkami z krokami `- [ ]` / `- [x]`. Zadanie jest zrobione, gdy wszystkie jego kroki są zaznaczone.
-- Śledzi plany wykonywane przez `subagent-driven-development`: ich księga postępu (`.superpowers/sdd/<plan>/progress.md`) oznacza zadania jako zrobione albo w toku, choć checkboxy w planie zostają puste. Księga jest szukana w repozytorium, w którym pracuje sesja (także w worktree, gdziekolwiek leży plik planu), nad folderem planu, w folderze `sdd/<plan>/` obok niego i w workspace z sufiksem (`<plan>-<folder>`); księga, której pierwsza linia wskazuje inny plan, jest pomijana. Gdy Claude zapisuje, czyta albo dopisuje coś do księgi, panel wczytuje plan, który ona wskazuje.
+- Rozumie różne układy planu:
+  - nagłówki zadań z krokami pod spodem (`### Task 3`, `## Zadanie A1`, `### Etap 2`, `## 4. Widok`; przy fazach nad zadaniami bierze zadania, przy nagłówkach `Krok`/`Step` pod zadaniem bierze zadania),
+  - checkboxy `- [ ]`, `* [x]`, `+ [X]`, `1. [ ]`, gołe `[ ]`, znaczniki Obsidiana `[/]` (w toku) i `[-]` (anulowane),
+  - zagnieżdżoną listę (`- [ ] Task 1` z krokami pod spodem) albo płaską listę, w której każdy punkt jest zadaniem,
+  - tabelę z kolumną `Status` / `Stan` / `Zrobione` (`✅`, `[x]`, `done`, `w trakcie`…),
+  - stan zapisany przy nagłówku albo punkcie: `✅`, `✔`, `~~przekreślone~~`, `(done)`, `— zrobione`, `[WIP]`, `(w trakcie)`,
+  - nagłówki zadań bez żadnych checkboxów: wtedy stan dają zadania Claude'a albo księga postępu.
+- Łączy listę zadań Claude'a (`TodoWrite`, `TaskCreate`, `TaskUpdate`) z planem: zadanie `Task A1: …` odhacza w planie `Task A1`, a gdy nie ma numeru — zadanie o podobnym tytule. Pod planem zostają tylko zadania, których w planie nie ma. `TodoWrite` subagentów (ich prywatne listy) nie nadpisuje listy sesji.
+- Sam wczytuje plik planu, gdy Claude go zapisze, edytuje albo otworzy. Plik tylko otwarty (np. README z checkboxami) nie podmienia planu, który jest jeszcze w toku, chyba że ma „plan” w ścieżce.
+- Śledzi plany wykonywane przez `subagent-driven-development`: księga postępu (`.superpowers/sdd/<plan>/progress.md`) oznacza zadania jako zrobione albo w toku, choć checkboxy w planie zostają puste; rozumie też identyfikatory z literami (`Task B4: complete`). Księga jest szukana w repozytorium, w którym pracuje sesja (także w worktree, gdziekolwiek leży plik planu), nad folderem planu, w folderze `sdd/<plan>/` obok niego, w workspace z sufiksem (`<plan>-<folder>`) i wszędzie, gdzie wskaże ją wywołanie narzędzia (wynik `sdd-workspace`, także ścieżki Git Bash `/d/...`); księga, której pierwsza linia wskazuje inny plan, jest pomijana. Gdy Claude zapisuje, czyta albo dopisuje coś do księgi, panel wczytuje plan, który ona wskazuje.
+- Claude prowadzi to sam, bez poleceń: póki w panelu jest niedokończony plan, dostaje w system prompcie krótką sekcję z listą zadań planu i zgłasza postęp narzędziem moda `plan_progress` (`task: "A1", status: "completed"`). Działa to też w sesjach bez `TaskCreate`/`TodoWrite`. Sekcja zmienia się tylko przy zmianie planu, więc nie psuje cache'u promptu. Zgłoszony postęp zostaje zapamiętany także dla kolejnych sesji z tym planem. Wyłączysz to opcją **Claude prowadzi zadania planu** w `/config`.
+- Subagent wysłany do zadania planu (opis w stylu „Implement Task B1”) od razu oznacza to zadanie jako rozpoczęte.
+- Lista zadań i wczytany plan zostają przy rozmowie: po `/resume` panel pokazuje to samo.
 - Pokazuje plan zatwierdzony w plan mode.
 - `/zadania ścieżka/do/planu.md` wczytuje plan ręcznie, `/zadania wyczyść` go zapomina. Panel śledzi plik, gdy kroki są odhaczane.
 - W pełnoekranowym układzie terminala (od 110 kolumn) panel staje obok rozmowy, w zwykłym nad promptem.

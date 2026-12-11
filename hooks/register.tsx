@@ -66,6 +66,7 @@ type Settings = {
   resetToast: boolean
   history: boolean
   estimate: boolean
+  planGuidance: boolean
   t: Strings
 }
 
@@ -84,6 +85,7 @@ function settingsOf(options: PluginOptions): Settings {
     resetToast: on('resetToast'),
     history: on('history'),
     estimate: on('estimate'),
+    planGuidance: on('planGuidance'),
     t: STRINGS[languageOf(options.language)],
   }
 }
@@ -366,7 +368,7 @@ export const register: Register = (on, options) => {
   const settings = settingsOf(options)
   let pendingAgentTokens = 0
 
-  registerTasks(on, settings.t)
+  registerTasks(on, settings.t, { isGuiding: settings.planGuidance })
   registerHistory(on, settings.t, settings.history)
 
   on('session.start', async ($, e, next) => {

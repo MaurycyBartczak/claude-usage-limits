@@ -1,22 +1,30 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
-import type { PlanFile, Task } from '../types'
+import type { PlanFile, PlanMarks, Task, TaskStatus } from '../types'
 import type { Strings } from './i18n'
 import {
   applyLedger,
+  applyMarks,
+  findTask,
   isLedgerOf,
   isLedgerPath,
   isWorkspaceOf,
   ledgerBases,
   ledgerPathsIn,
   ledgerPlan,
+  ledgersIn,
+  looksLikePlan,
+  markKey,
+  mergeTasks,
   parseLedger,
   parsePlan,
   parsePlanFile,
   pathOf,
   planCandidates,
+  planGuide,
   planSlug,
+  startedBy,
   taskStatus,
 } from './plan'
 
@@ -28,20 +36,58 @@ const CLEAR_WORDS = ['wyczyść', 'wyczysc', 'clear']
 const tasks = atom({ plugin: 'usage-limits', key: 'tasks' } as const, [])
 const plan = atom({ plugin: 'usage-limits', key: 'plan' } as const, null)
 const planFile = atom({ plugin: 'usage-limits', key: 'planFile' } as const, null)
+// ledgers seen named in tool calls: SDD keeps one in the worktree it runs in
+const ledgers = atom({ plugin: 'usage-limits', key: 'ledgers' } as const, [])
+const MAX_LEDGERS = 20
+// what the model reported on the shown plan's tasks (plan_progress, a dispatch)
+const marks = atom({ plugin: 'usage-limits', key: 'marks' } as const, null)
+// plans whose marks are kept across sessions, the newest last
+const MAX_KEPT_PLANS = 20
+
+type KeptMarks = Array<{ path: string; states: Record<string, TaskStatus> }>
+
+async function keptMarks($: EngineInterface): Promise<KeptMarks> {
+  try {
+    const kept = (await $.store.get('planMarks')) as KeptMarks | undefined
+    return Array.isArray(kept) ? kept : []
+  } catch {
+    return []
+  }
+}
+
+// A plan shown anew takes what was reported on it before, in this session or an earlier one.
+async function recallMarks($: EngineInterface, path: string): Promise<void> {
+  const shown = await read($, marks)
+  if (shown && samePath(shown.path, path)) return
+  const kept = (await keptMarks($)).find(one => samePath(one.path, path))
+  await update($, marks, () => ({ path, states: kept?.states ?? {} }), { lasts: 'transcript' })
+}
+
+// Records a task's state, for this session and the next ones.
+async function setMark($: EngineInterface, path: string, key: string, status: TaskStatus): Promise<PlanMarks> {
+  const next = await update(
+    $,
+    marks,
+    was => ({ path, states: { ...(was && samePath(was.path, path) ? was.states : {}), [key]: status } }),
+    { lasts: 'transcript' },
+  )
+  try {
+    const kept = (await keptMarks($)).filter(one => !samePath(one.path, path))
+    await $.store.set('planMarks', [...kept, { path, states: next?.states ?? {} }].slice(-MAX_KEPT_PLANS))
+  } catch {
+    // the session keeps it
+  }
+  return next ?? { path, states: { [key]: status } }
+}
+
+// The pane's values are written with lasts: 'transcript', spelled at each
+// write as the engine's scan wants: they go with the conversation, so a
+// resumed session shows them.
 
 const MARKS = { completed: '✔', in_progress: '▶', pending: '○' } as const
 
 export function filledCells(done: number, total: number, width: number): number {
   return total > 0 ? Math.round((done / total) * width) : 0
-}
-
-async function isPlansLedger($: EngineInterface, ledgerPath: string, planPath: string): Promise<boolean> {
-  try {
-    if (!(await $.fs.exists(ledgerPath))) return false
-    return isLedgerOf(ledgerPath, await $.fs.read(ledgerPath), planPath)
-  } catch {
-    return false
-  }
 }
 
 async function sessionDirs($: EngineInterface): Promise<string[]> {
@@ -56,9 +102,23 @@ async function sessionDirs($: EngineInterface): Promise<string[]> {
   return dirs
 }
 
-// The plan's ledger: <base>/<slug>/progress.md, or a suffixed workspace of
-// the same plan, in each folder a workspace may sit in.
+async function isPlansLedger($: EngineInterface, ledgerPath: string, planPath: string): Promise<boolean> {
+  try {
+    if (!(await $.fs.exists(ledgerPath))) return false
+    return isLedgerOf(ledgerPath, await $.fs.read(ledgerPath), planPath)
+  } catch {
+    return false
+  }
+}
+
+// The plan's ledger: one a tool call named, else <base>/<slug>/progress.md
+// or a suffixed workspace of the same plan, in each folder a workspace may
+// sit in (beside the plan, up its folders, up the session's: the worktree).
+// A ledger whose first line names another plan is not this one's.
 async function findLedger($: EngineInterface, planPath: string): Promise<string | null> {
+  for (const seen of await read($, ledgers)) {
+    if (await isPlansLedger($, seen, planPath)) return seen
+  }
   for (const base of ledgerBases(planPath, await sessionDirs($))) {
     const exact = `${base}/${planSlug(planPath)}/progress.md`
     if (await isPlansLedger($, exact, planPath)) return exact
@@ -112,11 +172,11 @@ async function refreshPlanFile($: EngineInterface): Promise<void> {
   if (!loaded) return
   try {
     const { mtimeMs } = await $.fs.stat(loaded.path)
-    const ledgerPath = loaded.ledgerPath ?? (await findLedger($, loaded.path))
+    const ledgerPath = loaded.ledgerPath ? loaded.ledgerPath : await findLedger($, loaded.path)
     const ledgerMtimeMs = await mtimeOf($, ledgerPath)
     if (mtimeMs !== loaded.mtimeMs || ledgerPath !== (loaded.ledgerPath ?? null) || ledgerMtimeMs !== (loaded.ledgerMtimeMs ?? 0)) {
       const fresh = await loadPlanFile($, loaded.path, ledgerPath)
-      await update($, planFile, () => fresh)
+      await update($, planFile, () => fresh, { lasts: 'transcript' })
     }
   } catch {
     // the file moved or is mid-write: keep what is shown, try next tick
@@ -134,16 +194,30 @@ async function openPane($: EngineInterface, t: Strings): Promise<boolean> {
   return (await $.ui.open({ id: PANE, title: t.tasks.paneTitle })).isPlaced
 }
 
+type Adoption = 'written' | 'read' | 'approved'
+
 // A markdown file Claude wrote, edited or read becomes the shown plan when it
-// looks like one: at least two headings with checkbox steps.
-async function adoptPlanFile($: EngineInterface, t: Strings, path: string, knownLedger?: string): Promise<void> {
-  const loaded = await loadPlanFile($, path, knownLedger)
-  if (loaded.tasks.length < MIN_PLAN_TASKS) return
+// looks like one (tasks whose progress can be followed). One it only read
+// does not push aside another plan still under way unless named as a plan.
+async function adoptPlanFile($: EngineInterface, t: Strings, path: string, how: Adoption, knownLedger?: string): Promise<void> {
   const before = await read($, planFile)
-  await update($, planFile, () => loaded)
-  if (!before || !samePath(before.path, path)) {
-    await openPane($, t)
+  if (before && samePath(before.path, path)) {
+    // the shown plan, edited: read it again now
+    const loaded = await loadPlanFile($, path, knownLedger ?? before.ledgerPath)
+    await update($, planFile, () => loaded, { lasts: 'transcript' })
+    return
   }
+  const text = await $.fs.read(path)
+  const parsed = parsePlanFile(text)
+  const isPlan = how === 'approved' ? parsed.tasks.length >= MIN_PLAN_TASKS : looksLikePlan(parsed, path)
+  if (!isPlan) return
+  if (how === 'read' && before && !/plan/i.test(path.replace(/\\/g, '/')) && before.tasks.some(task => taskStatus(task) !== 'completed')) {
+    return
+  }
+  const loaded = await loadPlanFile($, path, knownLedger)
+  await update($, planFile, () => loaded, { lasts: 'transcript' })
+  await recallMarks($, path)
+  await openPane($, t)
 }
 
 // A ledger Claude writes, edits, reads or appends to: the shown plan follows
@@ -159,7 +233,7 @@ async function adoptLedger($: EngineInterface, t: Strings, ledgerPath: string): 
   const loaded = await read($, planFile)
   if (loaded && isLedgerOf(ledgerPath, text, loaded.path)) {
     const fresh = await loadPlanFile($, loaded.path, ledgerPath)
-    await update($, planFile, () => fresh)
+    await update($, planFile, () => fresh, { lasts: 'transcript' })
     return
   }
   const named = ledgerPlan(text)
@@ -167,10 +241,31 @@ async function adoptLedger($: EngineInterface, t: Strings, ledgerPath: string): 
   for (const candidate of planCandidates(ledgerPath, named)) {
     const isThere = await $.fs.exists(candidate).catch(() => false)
     if (isThere) {
-      await adoptPlanFile($, t, candidate, ledgerPath).catch(() => undefined)
+      await adoptPlanFile($, t, candidate, 'approved', ledgerPath).catch(() => undefined)
       return
     }
   }
+}
+
+// Ledgers a tool call names (a write or an append to one, the folder
+// sdd-workspace prints): kept for findLedger, and each one followed.
+async function noteLedgers($: EngineInterface, t: Strings, found: string[]): Promise<void> {
+  if (found.length === 0) return
+  const known = await read($, ledgers)
+  const fresh = found.filter(path => /^([A-Za-z]:)?\//.test(path.replace(/\\/g, '/')) && !known.some(one => samePath(one, path)))
+  if (fresh.length > 0) {
+    await update($, ledgers, list => [...list, ...fresh].slice(-MAX_LEDGERS), { lasts: 'transcript' })
+  }
+  for (const path of found) await adoptLedger($, t, path).catch(() => undefined)
+}
+
+// Every string in a value, joined: where a path may hide in a tool's input or result.
+function stringsOf(value: unknown, out: string[] = [], depth = 0): string[] {
+  if (typeof value === 'string') out.push(value)
+  else if (depth < 6 && value && typeof value === 'object') {
+    for (const inner of Object.values(value as Record<string, unknown>)) stringsOf(inner, out, depth + 1)
+  }
+  return out
 }
 
 // The session-start half of the pane, called from the module's one
@@ -184,22 +279,88 @@ export async function startTasks($: EngineInterface, t: Strings): Promise<void> 
   $.clock.every(WATCH_MS, () => {
     void refreshPlanFile($)
   })
+  await $.tool.register({
+    name: 'plan_progress',
+    description:
+      "Reports progress on the plan shown in the user's /zadania task pane: a plan task started, done, or back to not started. Call it as you work through the plan, once per change of a task, not per step.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task: { type: 'string', description: 'The plan task: its id ("A1" for "Task A1: ...", "3" for "Task 3: ...") or its title' },
+        status: { type: 'string', enum: ['in_progress', 'completed', 'pending'] },
+      },
+      required: ['task', 'status'],
+    },
+  })
 }
 
 // The /zadania pane: tasks Claude writes, an approved plan, a plan file.
-export function registerTasks(on: On, t: Strings): void {
+export type TaskOptions = { isGuiding: boolean }
+
+export function registerTasks(on: On, t: Strings, options: TaskOptions = { isGuiding: true }): void {
+  // While a plan is shown and not finished, the model is told to keep the
+  // task list in step with it: the pane then follows work nobody narrates.
+  on('prompt.compose', async ($, e, next) => {
+    const composed = await next(e)
+    if (!options.isGuiding) return composed
+    try {
+      const file = await read($, planFile)
+      if (!file || file.tasks.length === 0 || file.tasks.every(task => taskStatus(task) === 'completed')) return composed
+      const text = planGuide(file.path, file.title, file.tasks)
+      return { sections: [...composed.sections, { id: 'usage-limits:plan', text, scope: 'session' as const }] }
+    } catch {
+      return composed
+    }
+  })
+
+  // A subagent dispatched for a plan task ("Implement Task A1") starts it.
+  on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
+    const ran = await next(e)
+    if (ran.deny === undefined && e.agentId === undefined) {
+      const file = await read($, planFile)
+      const shown = await read($, marks)
+      for (const id of file ? startedBy(e.description ?? '', file.tasks) : []) {
+        const reported = shown && file && samePath(shown.path, file.path) ? shown.states[id] : undefined
+        if (file && reported === undefined) await setMark($, file.path, id, 'in_progress')
+      }
+    }
+    return ran
+  }).catch(($, e, next) => next(e))
+
+  // The model's own report on the plan: what the pane shows over the rest.
+  on('tool.call', { tool: /^mcp__usage-limits__plan_progress$/ }, async ($, e) => {
+    const input = e as unknown as { task?: unknown; status?: unknown }
+    const file = await read($, planFile)
+    if (!file) return { result: 'No plan is shown in the task pane, so there is nothing to report on.' }
+    const ref = typeof input.task === 'string' ? input.task : ''
+    const status = input.status
+    if (status !== 'in_progress' && status !== 'completed' && status !== 'pending') {
+      return { result: 'status must be "in_progress", "completed" or "pending".' }
+    }
+    const at = findTask(file.tasks, ref)
+    if (at === null) {
+      const names = file.tasks.map(task => task.id ?? task.title).join(', ')
+      return { result: `No task "${ref}" in the plan ${file.path}. Its tasks: ${names}` }
+    }
+    const saved = await setMark($, file.path, markKey(file.tasks, at), status)
+    const shown = applyMarks(file.tasks, saved.states)
+    const done = shown.filter(task => taskStatus(task) === 'completed').length
+    return { result: `${file.tasks[at]?.title ?? ref}: ${status}. ${done}/${shown.length} plan tasks done.` }
+  }).catch(() => ({ result: 'plan_progress could not record the progress; carry on with the plan.' }))
+
   on('command.run', { command: 'zadania' }, async ($, e) => {
     const arg = pathOf(e.args)
 
     if (CLEAR_WORDS.includes(arg)) {
-      await update($, planFile, () => null)
+      await update($, planFile, () => null, { lasts: 'transcript' })
       return { text: t.tasks.cleared }
     }
 
     if (arg) {
       try {
         const loaded = await loadPlanFile($, arg)
-        await update($, planFile, () => loaded)
+        await update($, planFile, () => loaded, { lasts: 'transcript' })
+        await recallMarks($, arg)
         await openPane($, t)
         const steps = loaded.tasks.reduce((n, task) => n + task.total, 0)
         return { text: t.tasks.loaded(loaded.title || arg, loaded.tasks.length, steps) }
@@ -218,17 +379,18 @@ export function registerTasks(on: On, t: Strings): void {
     return { text: isPlaced ? t.tasks.opened : t.tasks.waiting }
   })
 
-  // The whole list, each time the model writes it.
+  // The whole list, each time the main loop writes it: a subagent's
+  // TodoWrite is its own list, not the session's.
   on('tool.call', { tool: 'TodoWrite' }, async ($, e, next) => {
     const ran = await next(e)
-    if (ran.deny === undefined && !ran.isError) {
+    if (ran.deny === undefined && !ran.isError && e.agentId === undefined) {
       const list: Task[] = e.todos.map((todo, i) => ({
         id: String(i),
         subject: todo.content,
         status: todo.status,
         activeForm: todo.activeForm,
       }))
-      await update($, tasks, () => list)
+      await update($, tasks, () => list, { lasts: 'transcript' })
     }
     return ran
   }).catch(($, e, next) => next(e))
@@ -238,7 +400,7 @@ export function registerTasks(on: On, t: Strings): void {
     if (ran.deny === undefined && !ran.isError) {
       const created = ran.result.task
       const task: Task = { id: created.id, subject: created.subject, status: 'pending', activeForm: e.activeForm }
-      await update($, tasks, list => [...list.filter(one => one.id !== task.id), task])
+      await update($, tasks, list => [...list.filter(one => one.id !== task.id), task], { lasts: 'transcript' })
     }
     return ran
   }).catch(($, e, next) => next(e))
@@ -249,6 +411,10 @@ export function registerTasks(on: On, t: Strings): void {
       const { taskId, status, subject, activeForm } = e
       await update($, tasks, list => {
         if (status === 'deleted') return list.filter(one => one.id !== taskId)
+        // a task made before this list was kept (an older session): its subject, if given
+        if (!list.some(one => one.id === taskId)) {
+          return subject ? [...list, { id: taskId, subject, status: status ?? 'pending', activeForm }] : list
+        }
         return list.map(one =>
           one.id === taskId
             ? {
@@ -259,7 +425,7 @@ export function registerTasks(on: On, t: Strings): void {
               }
             : one,
         )
-      })
+      }, { lasts: 'transcript' })
     }
     return ran
   }).catch(($, e, next) => next(e))
@@ -270,10 +436,14 @@ export function registerTasks(on: On, t: Strings): void {
     const ran = await next(e)
     if (ran.deny === undefined && !ran.isError && ran.result.plan) {
       const parsed = parsePlan(ran.result.plan)
-      await update($, plan, () => parsed)
-      await update($, tasks, () => [])
+      await update($, plan, () => parsed, { lasts: 'transcript' })
+      await update($, tasks, () => [], { lasts: 'transcript' })
       if (ran.result.filePath) {
-        await adoptPlanFile($, t, ran.result.filePath)
+        try {
+          await adoptPlanFile($, t, ran.result.filePath, 'approved')
+        } catch {
+          // the plan's text stands in
+        }
       }
       await openPane($, t)
     }
@@ -281,25 +451,28 @@ export function registerTasks(on: On, t: Strings): void {
   }).catch(($, e, next) => next(e))
 
   // A plan file Claude writes, edits or opens loads by itself.
-  on('tool.call', { tool: /^(Write|Edit|Read)$/ }, async ($, e, next) => {
+  on('tool.call', { tool: /^(Write|Edit|MultiEdit|Read)$/ }, async ($, e, next) => {
     const ran = await next(e)
     const path = (e as { file_path?: unknown }).file_path
-    if (ran.deny === undefined && !ran.isError && typeof path === 'string' && /\.md$/i.test(path)) {
-      if (isLedgerPath(path)) {
-        await adoptLedger($, t, path).catch(() => undefined)
-      } else {
-        await adoptPlanFile($, t, path)
+    if (ran.deny === undefined && !ran.isError && typeof path === 'string' && /\.(md|markdown)$/i.test(path)) {
+      try {
+        if (!isLedgerPath(path)) await adoptPlanFile($, t, path, e.tool === 'Read' ? 'read' : 'written')
+      } catch {
+        // not a file we can read
       }
     }
     return ran
   }).catch(($, e, next) => next(e))
 
-  // A ledger line appended from the shell.
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+  // The SDD ledger lives in the worktree a plan runs in, not beside the plan:
+  // find it where Claude names it (sdd-workspace's output, a write to it).
+  on('tool.call', { tool: /^(Bash|PowerShell|Write|Edit|MultiEdit|Read)$/ }, async ($, e, next) => {
     const ran = await next(e)
-    if (ran.deny === undefined && typeof e.command === 'string') {
-      for (const path of ledgerPathsIn(e.command)) {
-        await adoptLedger($, t, path).catch(() => undefined)
+    if (ran.deny === undefined) {
+      const text = [...stringsOf(e), ...stringsOf((ran as { result?: unknown }).result)].join('\n')
+      if (/sdd[\\/]/.test(text)) {
+        const found = [...ledgersIn(text), ...ledgerPathsIn(text)]
+        await noteLedgers($, t, [...new Set(found)])
       }
     }
     return ran
@@ -307,9 +480,17 @@ export function registerTasks(on: On, t: Strings): void {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
-    const list = await read($, tasks)
+    const session = await read($, tasks)
     const current = await read($, plan)
     const file = await read($, planFile)
+    // the session's tasks tick the plan's; the ones it has no task for stay below
+    const reported = await read($, marks)
+    const states = file && reported && samePath(reported.path, file.path) ? reported.states : {}
+    const merged = file ? mergeTasks(file.tasks, session) : { tasks: [], rest: session }
+    const planTasks = applyMarks(merged.tasks, states)
+    const list = merged.rest
+    const stepsDone = planTasks.reduce((n, task) => n + task.done, 0)
+    const stepsTotal = planTasks.reduce((n, task) => n + task.total, 0)
     const width = Math.max(e.props.bodyColumns, 20)
     const barWidth = Math.max(Math.min(width - 22, 30), 6)
 
@@ -329,14 +510,9 @@ export function registerTasks(on: On, t: Strings): void {
         <Text weight="bold" wrap="truncate-end">
           {file.title || file.path}
         </Text>
-        {progress(file.tasks.filter(task => taskStatus(task) === 'completed').length, file.tasks.length, t.tasks.tasksDone)}
-        <Text dimColor>
-          {t.tasks.steps(
-            file.tasks.reduce((n, task) => n + task.done, 0),
-            file.tasks.reduce((n, task) => n + task.total, 0),
-          )}
-        </Text>
-        {file.tasks.map((task, i) => {
+        {progress(planTasks.filter(task => taskStatus(task) === 'completed').length, planTasks.length, t.tasks.tasksDone)}
+        {stepsTotal > 0 ? <Text dimColor>{t.tasks.steps(stepsDone, stepsTotal)}</Text> : null}
+        {planTasks.map((task, i) => {
           const status = taskStatus(task)
           return (
             <Box key={`file-${i}`} flexDirection="row">
@@ -355,7 +531,7 @@ export function registerTasks(on: On, t: Strings): void {
                   </Text>
                 )}
               </Box>
-              <Text dimColor>{` ${task.done}/${task.total}`}</Text>
+              {task.total > 0 ? <Text dimColor>{` ${task.done}/${task.total}`}</Text> : null}
             </Box>
           )
         })}

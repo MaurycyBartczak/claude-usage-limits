@@ -75,7 +75,8 @@ export const STRINGS: Record<Language, Strings> = {
       waiting: 'Panel zadań czeka na miejsce w terminalu.',
       closed: 'Panel zadań schowany.',
       cleared: 'Zapomniałem wczytany plan.',
-      loaded: (title, tasks, steps) => `Wczytano plan „${title}”: ${tasks} zadań, ${steps} kroków.`,
+      loaded: (title, tasks, steps) =>
+        `Wczytano plan „${title}”: ${tasks} zadań${steps > 0 ? `, ${steps} kroków` : ''}.`,
       cannotLoad: (path, reason) => `Nie mogę wczytać pliku ${path}: ${reason}`,
       tasksDone: 'zadań',
       steps: (done, total) => `kroki: ${done}/${total}`,
@@ -124,7 +125,8 @@ export const STRINGS: Record<Language, Strings> = {
       waiting: 'Tasks pane is waiting for room in the terminal.',
       closed: 'Tasks pane hidden.',
       cleared: 'Forgot the loaded plan.',
-      loaded: (title, tasks, steps) => `Loaded plan "${title}": ${tasks} tasks, ${steps} steps.`,
+      loaded: (title, tasks, steps) =>
+        `Loaded plan "${title}": ${tasks} tasks${steps > 0 ? `, ${steps} steps` : ''}.`,
       cannotLoad: (path, reason) => `Cannot load ${path}: ${reason}`,
       tasksDone: 'tasks',
       steps: (done, total) => `steps: ${done}/${total}`,

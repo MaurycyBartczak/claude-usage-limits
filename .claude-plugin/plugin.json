@@ -1,6 +1,6 @@
 {
   "name": "usage-limits",
-  "version": "0.8.6",
+  "version": "0.9.0",
   "description": "Band above the prompt showing 5-hour session and weekly usage limits, and a /zadania pane with the plan's tasks",
   "author": { "name": "MaurycyBartczak" },
   "types": "./types/index.d.ts",
@@ -52,6 +52,12 @@
       "type": "boolean",
       "title": "Szacunek na żywo / Live estimate",
       "description": "W trakcie pracy dorysuj szacowane zużycie do następnego odczytu / While Claude works, draw the estimated use until the next reading",
+      "default": true
+    },
+    "planGuidance": {
+      "type": "boolean",
+      "title": "Claude prowadzi zadania planu / Claude keeps the plan's tasks",
+      "description": "Gdy w /zadania jest plan, Claude sam zakłada i odhacza jego zadania (krótka sekcja w system prompcie) / While /zadania shows a plan, Claude creates and ticks its tasks on its own (a short system prompt section)",
       "default": true
     },
     "animations": {

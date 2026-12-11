@@ -184,9 +184,9 @@ test('plan file parsing', async () => {
   const parsed = parsePlanFile(PLAN_FILE)
   expect(parsed.title).toBe('Tryb kompaktowy — plan wdrożenia')
   expect(parsed.tasks).toEqual([
-    { title: 'Task 1: Opcja w konfiguracji', done: 2, total: 2 },
-    { title: 'Task 2: Układ jednowierszowy', done: 1, total: 2 },
-    { title: 'Task 3: Tłumaczenia', done: 0, total: 1 },
+    { title: 'Task 1: Opcja w konfiguracji', id: '1', done: 2, total: 2 },
+    { title: 'Task 2: Układ jednowierszowy', id: '2', done: 1, total: 2 },
+    { title: 'Task 3: Tłumaczenia', id: '3', done: 0, total: 1 },
   ])
   expect(parsed.tasks.map(taskStatus)).toEqual(['completed', 'in_progress', 'pending'])
   expect(pathOf(' "C:\\a b\\plan.md" ')).toBe('C:\\a b\\plan.md')

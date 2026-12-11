@@ -1,0 +1,231 @@
+import { test, expect } from 'claude-code/testing'
+import type { On } from 'claude-code'
+import type { Engine } from 'claude-code/testing'
+
+const PANE_PROPS = {
+  title: 'Zadania',
+  isFocused: false,
+  bodyColumns: 70,
+  placement: 'dock',
+  scroll: { bodyRows: 30, offset: 0 },
+  view: {},
+} as never
+
+const PLAN = `# Plan testowy — sklep
+
+### Task A1: Rezerwacja numeru
+- [ ] **Krok 1:** test
+- [ ] **Krok 2:** kod
+
+### Task B1: Filtr widocznych
+- [ ] **Krok 1:** test
+
+### Task O1: Odbiór
+1. scenariusz
+`
+
+const PLAN_PATH = 'C:/repos/docs/plans/plugin.md'
+const LEDGER_PATH = 'D:/wt/plugin/api/.superpowers/sdd/plugin/progress.md'
+
+// Files on a fake disk, the engine's tools as core answers them, and panes.
+function engine(on: On, files: Record<string, string>) {
+  const panes: string[] = []
+  const norm = (p: string) => p.replace(/\\/g, '/')
+  let id = 0
+  on('fs.read', (_$, e) => {
+    const text = files[norm((e as { path: string }).path)]
+    if (text === undefined) throw new Error('ENOENT')
+    return { value: text } as never
+  })
+  on('fs.exists', (_$, e) => ({ value: norm((e as { path: string }).path) in files }) as never)
+  on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: 1, isLink: false } }) as never)
+  on('session.cwd', () => ({ value: 'C:/elsewhere' }) as never)
+  const store = new Map<string, unknown>()
+  on('store.get', (_$, e) => ({ value: store.get(e.key) }) as never)
+  on('store.set', (_$, e) => {
+    store.set(e.key, JSON.parse(JSON.stringify(e.value)))
+    return { value: undefined } as never
+  })
+  on('tool.call', (_$, e) => {
+    if (e.tool === 'TaskCreate') return { result: { task: { id: String(++id), subject: e.subject } } } as never
+    if (e.tool === 'TaskUpdate') return { result: { success: true, taskId: e.taskId, updatedFields: [] } } as never
+    if (e.tool === 'Bash') return { result: { stdout: (e as unknown as { stdoutIs: string }).stdoutIs ?? '', stderr: '' } } as never
+    return { result: {} } as never
+  })
+  on('ui.panes', () => ({ value: panes.map(one => ({ id: one, title: 'Zadania', isShown: true, isFocused: false })) }) as never)
+  on('ui.open', (_$, e) => {
+    if (!panes.includes(e.id)) panes.push(e.id)
+    return { value: { isPlaced: true } } as never
+  })
+  return { panes }
+}
+
+async function mountPane($: Engine) {
+  return $.ui.mount({ plugin: 'usage-limits', surface: 'terminal', component: 'Pane', requestId: 'zadania', props: PANE_PROPS })
+}
+
+test('the session task list ticks the plan; only tasks the plan lacks are listed apart', async ($, on) => {
+  engine(on, { [PLAN_PATH]: PLAN })
+  await $.command.run({ command: 'zadania', args: PLAN_PATH, origin: 'user', presentation: {} } as never)
+
+  await $.tool.call({ tool: 'TaskCreate', subject: 'Task A1: Rezerwacja numeru', description: '' } as never)
+  await $.tool.call({ tool: 'TaskCreate', subject: 'Filtr widocznych', description: '' } as never)
+  await $.tool.call({ tool: 'TaskCreate', subject: 'Sprawdzić logi', description: '' } as never)
+  await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'completed' } as never)
+  await $.tool.call({ tool: 'TaskUpdate', taskId: '2', status: 'in_progress' } as never)
+
+  const ui = await mountPane($)
+  expect(await ui.find({ type: 'Text', text: /1\/3 zadań/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /✔ Task A1: Rezerwacja numeru/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /▶ Task B1: Filtr widocznych/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /○ Task O1: Odbiór/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Bieżące zadania/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /○ Sprawdzić logi/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Filtr widocznych$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test("a subagent's TodoWrite does not replace the session's list", async ($, on) => {
+  engine(on, {})
+  await $.tool.call({
+    tool: 'TodoWrite',
+    todos: [{ content: 'Główne zadanie', status: 'in_progress', activeForm: 'Robię główne' }],
+  } as never)
+  await $.tool.call({
+    tool: 'TodoWrite',
+    agentId: 'agent-1',
+    todos: [{ content: 'Krok implementera', status: 'pending', activeForm: 'Krok' }],
+  } as never)
+  const ui = await mountPane($)
+  expect(await ui.find({ type: 'Text', text: /▶ Robię główne/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Krok implementera/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a ledger in the worktree, named by sdd-workspace, marks the plan', async ($, on) => {
+  const files: Record<string, string> = {
+    [PLAN_PATH]: PLAN,
+    [LEDGER_PATH]: `# SDD ledger — plan: ${PLAN_PATH}\nTask A1: complete (commits a..b, review clean)\nTask B1: BASE b\n`,
+  }
+  engine(on, files)
+  await $.command.run({ command: 'zadania', args: PLAN_PATH, origin: 'user', presentation: {} } as never)
+  const before = await mountPane($)
+  expect(await before.find({ type: 'Text', text: /0\/3 zadań/ })).toBeDefined()
+  await before.unmount()
+
+  // Git Bash spells the folder /d/wt/...
+  await $.tool.call({
+    tool: 'Bash',
+    command: 'bash scripts/sdd-workspace C:/repos/docs/plans/plugin.md',
+    stdoutIs: '/d/wt/plugin/api/.superpowers/sdd/plugin\n',
+  } as never)
+
+  const ui = await mountPane($)
+  expect(await ui.find({ type: 'Text', text: /1\/3 zadań/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /✔ Task A1/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /▶ Task B1/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('with no plan shown, a ledger seen at work loads the plan it names', async ($, on) => {
+  const files: Record<string, string> = {
+    [PLAN_PATH]: PLAN,
+    [LEDGER_PATH]: `# SDD ledger — plan: ${PLAN_PATH}\nTask A1: complete\n`,
+  }
+  const { panes } = engine(on, files)
+  await $.tool.call({ tool: 'Read', file_path: LEDGER_PATH } as never)
+  expect(panes).toEqual(['zadania'])
+  const ui = await mountPane($)
+  expect(await ui.find({ type: 'Text', text: /Plan testowy — sklep/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /✔ Task A1/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('reading another markdown file does not push aside a plan under way', async ($, on) => {
+  const files: Record<string, string> = {
+    [PLAN_PATH]: PLAN,
+    'C:/repos/CHANGELOG.md': '# Zmiany\n## Wersja 2\n- [x] a\n## Wersja 1\n- [x] b\n',
+  }
+  engine(on, files)
+  await $.tool.call({ tool: 'Read', file_path: PLAN_PATH } as never)
+  await $.tool.call({ tool: 'Read', file_path: 'C:/repos/CHANGELOG.md' } as never)
+  const ui = await mountPane($)
+  expect(await ui.find({ type: 'Text', text: /Plan testowy — sklep/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('while a plan is shown, Claude is told to keep its tasks; not once it is done or switched off', async ($, on) => {
+  const files: Record<string, string> = { [PLAN_PATH]: PLAN }
+  engine(on, files)
+  on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'You are Claude.', scope: 'shared' }] }) as never)
+  const compose = async () => (await $.prompt.compose({
+      model: 'claude-opus-5-5',
+      promptModel: 'claude-opus-5-5',
+      surfaces: ['terminal'],
+      tools: ['Read', 'Write', 'Bash'],
+      outputStyle: null,
+      traits: [],
+    } as never)).sections
+
+  expect((await compose()).map(section => section.id)).toEqual(['intro'])
+
+  await $.command.run({ command: 'zadania', args: PLAN_PATH, origin: 'user', presentation: {} } as never)
+  const sections = await compose()
+  const guide = sections.find(section => section.id === 'usage-limits:plan')
+  expect(guide?.scope).toBe('session')
+  expect(guide?.text).toContain(PLAN_PATH)
+  expect(guide?.text).toContain('mcp__usage-limits__plan_progress')
+  expect(guide?.text).toContain('"A1" for "Task A1: …"')
+  expect(guide?.text).toContain('- Task O1: Odbiór')
+
+  files[PLAN_PATH] = PLAN.replace(/- \[ \]/g, '- [x]').replace('1. scenariusz', '- [x] scenariusz')
+  await $.command.run({ command: 'zadania', args: PLAN_PATH, origin: 'user', presentation: {} } as never)
+  expect((await compose()).map(section => section.id)).toEqual(['intro'])
+})
+
+test('a subagent dispatched for a plan task starts it, with nobody writing tasks', async ($, on) => {
+  engine(on, { [PLAN_PATH]: PLAN })
+  on('tool.call', { tool: 'Agent' }, () => ({ result: { status: 'completed', content: [] } }) as never)
+  await $.command.run({ command: 'zadania', args: PLAN_PATH, origin: 'user', presentation: {} } as never)
+  await $.tool.call({ tool: 'Agent', description: 'Implement Task B1', prompt: 'Task A1 is done; now B1' } as never)
+  // a subagent's own dispatch does not count
+  await $.tool.call({ tool: 'Agent', agentId: 'agent-1', description: 'Task O1 helper', prompt: '' } as never)
+
+  const ui = await mountPane($)
+  expect(await ui.find({ type: 'Text', text: /○ Task A1/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /▶ Task B1/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /○ Task O1/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('Claude reports progress through plan_progress, with no task tools; it is kept for the next session', async ($, on) => {
+  const OTHER = 'C:/repos/docs/plans/inny.md'
+  engine(on, { [PLAN_PATH]: PLAN, [OTHER]: '# Inny\n## Task 1\n- [ ] a\n## Task 2\n- [ ] b\n' })
+  const report = async (task: string, status: string) =>
+    String((await $.tool.call({ tool: 'mcp__usage-limits__plan_progress', task, status } as never)).result)
+
+  expect(await report('A1', 'completed')).toContain('No plan is shown')
+  await $.command.run({ command: 'zadania', args: PLAN_PATH, origin: 'user', presentation: {} } as never)
+
+  expect(await report('A1', 'completed')).toContain('1/3 plan tasks done')
+  expect(await report('Task B1', 'in_progress')).toContain('in_progress')
+  expect(await report('Odbiór', 'completed')).toContain('2/3 plan tasks done')
+  expect(await report('Z99', 'completed')).toContain('Its tasks: A1, B1, O1')
+
+  const ui = await mountPane($)
+  expect(await ui.find({ type: 'Text', text: /2\/3 zadań/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /✔ Task A1/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /▶ Task B1/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /✔ Task O1/ })).toBeDefined()
+  await ui.unmount()
+
+  // another plan shown in between: coming back, the reports come from the store
+  await $.command.run({ command: 'zadania', args: OTHER, origin: 'user', presentation: {} } as never)
+  const other = await mountPane($)
+  expect(await other.find({ type: 'Text', text: /0\/2 zadań/ })).toBeDefined()
+  await other.unmount()
+  await $.command.run({ command: 'zadania', args: PLAN_PATH, origin: 'user', presentation: {} } as never)
+  const again = await mountPane($)
+  expect(await again.find({ type: 'Text', text: /2\/3 zadań/ })).toBeDefined()
+  await again.unmount()
+})
