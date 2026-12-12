@@ -99,3 +99,7 @@ claude plugin install usage-limits --marketplace MaurycyBartczak/claude-usage-li
 ```
 
 W aplikacji desktopowej (gdzie `/plugin` nie działa): kliknij + obok pola promptu, potem Plugins, Add marketplace z `MaurycyBartczak/claude-usage-limits`, potem Add plugin.
+
+## Licencja
+
+[MIT](LICENSE)
