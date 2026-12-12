@@ -1,596 +1,65 @@
+// The /zadania task pane: its command, the hooks that follow Claude's work on
+// a plan, and its drawing. The state, the plan files and the progress live in
+// plan-state.ts, plan-files.ts and plan-progress.ts.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
-import type { LimitWindow, RecentPlan, PlanCosts, PlanFile, PlanMarks, PlanStages, PlanTask, RunningAgent, Task, TaskCost, TaskStatus } from '../types'
-import { liveAgents, nextStages, stageOf } from './sdd'
-import { charge, duration, elapsed, finishedBetween, forecastPlan, stalled, syncClocks, usdText } from './costs'
-import type { ShownTask } from './costs'
+import type { LimitWindow, PlanFile, Task } from '../types'
+import { duration, elapsed, forecastPlan, usdText } from './costs'
 import type { Strings } from './i18n'
 import {
-  applyLedger,
   applyMarks,
   findTask,
-  isLedgerOf,
   isLedgerPath,
-  isWorkspaceOf,
-  ledgerBases,
   ledgerPathsIn,
-  ledgerPlan,
   ledgersIn,
   looksLikePlan,
   markKey,
-  mergeTasks,
-  parseLedger,
   parsePlan,
   parsePlanFile,
   pathOf,
-  planCandidates,
   planGuide,
   promptSafePath,
-  planSlug,
-  startedBy,
   taskStatus,
-  tickTask,
 } from './plan'
+import { keptRecent, recallMarks, shownPlan, setMark, samePath } from './plan-state'
+import {
+  PANE,
+  MIN_PLAN_TASKS,
+  isTouched,
+  touch,
+  allowWrite,
+  loadPlanFile,
+  refreshPlanFile,
+  openPane,
+  adoptPlanFile,
+  noteLedgers,
+  stringsOf,
+  resetGrants,
+} from './plan-files'
+import { forgetAgent, dispatched, trackPlan, configureProgress } from './plan-progress'
 
-const PANE = 'zadania'
-const WATCH_MS = 3000
-const MIN_PLAN_TASKS = 2
-const CLEAR_WORDS = ['wyczyść', 'wyczysc', 'clear']
-const RECENT_WORDS = ['ostatnie', 'lista', 'recent', 'list']
-// plans listed as shown lately, the newest first
-const MAX_RECENT = 10
+// the state this module reads and writes, declared here as the engine's scan wants
 const recent = atom({ plugin: 'usage-limits', key: 'recent' } as const, [])
-
-async function keptRecent($: EngineInterface): Promise<RecentPlan[]> {
-  try {
-    const kept = (await $.store.get('recentPlans')) as RecentPlan[] | undefined
-    return Array.isArray(kept) ? kept : []
-  } catch {
-    return []
-  }
-}
-
-// The shown plan heads the list, with its progress; written only on a change.
-async function noteRecent($: EngineInterface, file: PlanFile, keys: ShownTask[]): Promise<void> {
-  const done = keys.filter(one => one.status === 'completed').length
-  const list = await read($, recent)
-  const head = list[0]
-  if (head && samePath(head.path, file.path) && head.done === done && head.total === keys.length && head.title === file.title) return
-  let at = 0
-  try {
-    at = await $.clock.now()
-  } catch {
-    // no clock: the order still tells
-  }
-  const kept = (await keptRecent($)).filter(one => !samePath(one.path, file.path))
-  const next = [{ path: file.path, title: file.title, done, total: keys.length, at }, ...kept].slice(0, MAX_RECENT)
-  await update($, recent, () => next)
-  try {
-    await $.store.set('recentPlans', next)
-  } catch {
-    // the session keeps it
-  }
-}
-
 const tasks = atom({ plugin: 'usage-limits', key: 'tasks' } as const, [])
 const plan = atom({ plugin: 'usage-limits', key: 'plan' } as const, null)
 const planFile = atom({ plugin: 'usage-limits', key: 'planFile' } as const, null)
-// ledgers seen named in tool calls: SDD keeps one in the worktree it runs in
-const ledgers = atom({ plugin: 'usage-limits', key: 'ledgers' } as const, [])
-const MAX_LEDGERS = 20
-// what the model reported on the shown plan's tasks (plan_progress, a dispatch)
-const marks = atom({ plugin: 'usage-limits', key: 'marks' } as const, null)
-// plans whose marks are kept across sessions, the newest last
-const MAX_KEPT_PLANS = 20
-// what the shown plan's tasks took (time, dollars, 5h percent)
 const costs = atom({ plugin: 'usage-limits', key: 'costs' } as const, null)
-// subagents under way, and the stage of each subagent-driven task
 const agents = atom({ plugin: 'usage-limits', key: 'agents' } as const, [])
 const stages = atom({ plugin: 'usage-limits', key: 'stages' } as const, null)
-let agentSeq = 0
-// the bars' figures, read for the plan's forecast
 const windows = atom({ plugin: 'usage-limits', key: 'windows' } as const, [])
 const calibUsd = atom({ plugin: 'usage-limits', key: 'calibUsd' } as const, {})
 
-type KeptMarks = Array<{ path: string; states: Record<string, TaskStatus> }>
+const WATCH_MS = 3000
 
-async function keptMarks($: EngineInterface): Promise<KeptMarks> {
-  try {
-    const kept = (await $.store.get('planMarks')) as KeptMarks | undefined
-    return Array.isArray(kept) ? kept : []
-  } catch {
-    return []
-  }
-}
+const CLEAR_WORDS = ['wyczyść', 'wyczysc', 'clear']
 
-// A plan shown anew takes what was reported on it before, in this session or an earlier one.
-async function recallMarks($: EngineInterface, path: string): Promise<void> {
-  const shown = await read($, marks)
-  if (shown && samePath(shown.path, path)) return
-  const kept = (await keptMarks($)).find(one => samePath(one.path, path))
-  await update($, marks, () => ({ path, states: kept?.states ?? {} }), { lasts: 'transcript' })
-  await recallCosts($, path)
-}
-
-type KeptCosts = PlanCosts[]
-
-async function keptCosts($: EngineInterface): Promise<KeptCosts> {
-  try {
-    const kept = (await $.store.get('planCosts')) as KeptCosts | undefined
-    return Array.isArray(kept) ? kept : []
-  } catch {
-    return []
-  }
-}
-
-// A plan shown anew takes what its tasks took before, in any session.
-async function recallCosts($: EngineInterface, path: string): Promise<void> {
-  const shown = await read($, costs)
-  if (shown && samePath(shown.path, path)) return
-  const kept = (await keptCosts($)).find(one => samePath(one.path, path))
-  await update($, costs, () => ({ path, tasks: kept?.tasks ?? {} }), { lasts: 'transcript' })
-}
-
-async function keepCosts($: EngineInterface, next: PlanCosts): Promise<void> {
-  await update($, costs, () => next, { lasts: 'transcript' })
-  try {
-    const kept = (await keptCosts($)).filter(one => !samePath(one.path, next.path))
-    await $.store.set('planCosts', [...kept, next].slice(-MAX_KEPT_PLANS))
-  } catch {
-    // the session keeps it
-  }
-}
-
-// The shown plan's tasks as the pane draws them: the file's, ticked by the
-// session's task list and by what the model reported.
-async function shownPlan($: EngineInterface): Promise<{ file: PlanFile; tasks: PlanTask[]; rest: Task[]; keys: ShownTask[] } | null> {
-  const file = await read($, planFile)
-  if (!file) return null
-  const reported = await read($, marks)
-  const states = reported && samePath(reported.path, file.path) ? reported.states : {}
-  const merged = mergeTasks(file.tasks, await read($, tasks))
-  const planTasks = applyMarks(merged.tasks, states)
-  const keys = planTasks.map((task, i) => ({ key: markKey(file.tasks, i), status: taskStatus(task) }))
-  return { file, tasks: planTasks, rest: merged.rest, keys }
-}
-
-// Whether the shown plan has tasks not done, by everything that ticks them
-// (checkboxes, its ledger, the session's tasks, what the model reported).
-async function isUnderWay($: EngineInterface): Promise<boolean> {
-  const shown = await shownPlan($)
-  return !!shown && shown.keys.some(one => one.status !== 'completed')
-}
-
-// The shown plan's costs, started when a plan is shown that has none.
-async function costsOf($: EngineInterface, path: string): Promise<PlanCosts> {
-  const was = await read($, costs)
-  if (was && samePath(was.path, path)) return was
-  await recallCosts($, path)
-  return (await read($, costs)) ?? { path, tasks: {} }
-}
-
-// Markdown files Claude itself read or wrote this session, through its own
-// tools and their permission rules: the only ones plan_progress may switch to.
-const MAX_TOUCHED = 50
-let touched: string[] = []
-
-function touch(path: string): void {
-  touched = [...touched.filter(one => !samePath(one, path)), path].slice(-MAX_TOUCHED)
-}
-
-// With /config's write-back on: a task done that the file does not show
-// done yet gets its checkboxes ticked in the file (or a ✅ on its heading).
-let isWritingBack = false
-let isWriting = false
-// plan files the person loaded (/zadania), Claude wrote or edited, or plan
-// mode approved: the ones write-back may change, with those inside the
-// session's own folders; never one Claude only read elsewhere
-let writable: string[] = []
-
-function allowWrite(path: string): void {
-  writable = [...writable.filter(one => !samePath(one, path)), path].slice(-MAX_TOUCHED)
-}
-
-async function mayWrite($: EngineInterface, path: string): Promise<boolean> {
-  const file = path.replace(/\\/g, '/').toLowerCase()
-  if (!/\.(md|markdown)$/.test(file)) return false
-  // a link may lead anywhere: never written through
-  const stat = await $.fs.stat(path).catch(() => null)
-  if (!stat || stat.kind !== 'file' || stat.isLink) return false
-  if (writable.some(one => samePath(one, path))) return true
-  // inside the session's folders, with no "." or ".." to step out of them
-  if (/(^|\/)\.{1,2}(\/|$)/.test(file)) return false
-  const original = path.replace(/\\/g, '/')
-  for (const dir of await sessionDirs($)) {
-    const base = dir.replace(/\\/g, '/').replace(/\/+$/, '')
-    if (base.length <= 3 || !file.startsWith(`${base.toLowerCase()}/`)) continue
-    // no folder between the session's and the file may be a link elsewhere
-    const parts = original.slice(base.length + 1).split('/').slice(0, -1)
-    let at = original.slice(0, base.length)
-    let isPlain = true
-    for (const part of parts) {
-      at = `${at}/${part}`
-      const folder = await $.fs.stat(at).catch(() => null)
-      if (!folder || folder.kind !== 'dir' || folder.isLink) {
-        isPlain = false
-        break
-      }
-    }
-    if (isPlain) return true
-  }
-  return false
-}
-// toasts when a task or the plan is done, and when a task stalls
-let isToasting = true
-let strings: Strings | null = null
-const QUIET_MS = 20 * 60_000
-
-// A notice's text as the screen may show it: titles come from the plan file,
-// so no control, bidi or zero-width character, one line, capped.
-const TOAST_CHARS = 200
-
-export function toastSafe(text: string): string {
-  const flat = text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, ' ').replace(/\s+/g, ' ').trim()
-  return flat.length > TOAST_CHARS ? `${flat.slice(0, TOAST_CHARS - 1)}…` : flat
-}
-
-function toast($: EngineInterface, text: string): void {
-  try {
-    void Promise.resolve($.ui.toast(toastSafe(text))).catch(() => undefined)
-  } catch {
-    // no surface to tell
-  }
-}
-
-function costText(cost: TaskCost | undefined, now: number): string {
-  if (!cost) return ''
-  return [duration(elapsed(cost, now)), cost.usd >= 0.005 ? usdText(cost.usd) : ''].filter(Boolean).join(' · ')
-}
-
-async function forgetAgent($: EngineInterface, isIt: (one: RunningAgent) => boolean): Promise<void> {
-  if ((await read($, agents)).some(isIt)) await update($, agents, list => list.filter(one => !isIt(one)))
-}
-
-// A background subagent's run ended (its turn.complete, raised in register).
-export async function agentDone($: EngineInterface, agentId: string): Promise<void> {
-  await forgetAgent($, one => one.agentId === agentId).catch(() => undefined)
-}
-
-// A subagent the main loop dispatches: the plan task it is for (named in its
-// description, else the one task under way) starts, takes the stage, and
-// lists the subagent under it. Null when no plan is shown.
-async function dispatched($: EngineInterface, description: string, subagentType?: string): Promise<RunningAgent | null> {
-  const file = await read($, planFile)
-  if (!file) return null
-  const reported = await read($, marks)
-  const ids = startedBy(description, file.tasks)
-  for (const id of ids) {
-    const was = reported && samePath(reported.path, file.path) ? reported.states[id] : undefined
-    if (was === undefined) await setMark($, file.path, id, 'in_progress')
-  }
-  await trackPlan($).catch(() => undefined)
-  const shown = await shownPlan($)
-  const under = shown?.keys.filter(one => one.status === 'in_progress') ?? []
-  const task = ids[0] ?? (under.length === 1 ? under[0]?.key : undefined)
-  const stage = stageOf(description, subagentType)
-  if (task && stage) {
-    await update(
-      $,
-      stages,
-      was => nextStages(was && samePath(was.path, file.path) ? was : { path: file.path, tasks: {} }, task, stage),
-      { lasts: 'transcript' },
-    )
-  }
-  const now = await $.clock.now()
-  const label = (subagentType && subagentType !== 'general-purpose' ? subagentType : description).slice(0, 60)
-  const entry: RunningAgent = { id: `a${++agentSeq}-${now}`, task, stage, label, startedAt: now }
-  await update($, agents, list => [...liveAgents(list, now), entry])
-  return entry
-}
-
-// Tells the person what just finished, and what has stalled.
-async function tell($: EngineInterface, shown: { file: PlanFile; keys: ShownTask[] }, was: PlanCosts, next: PlanCosts, now: number): Promise<PlanCosts> {
-  const t = strings
-  if (!isToasting || !t) return next
-  const titleOf = (key: string) => shown.file.tasks[shown.keys.findIndex(one => one.key === key)]?.title ?? key
-  for (const key of finishedBetween(was, next)) toast($, t.tasks.taskDone(titleOf(key), costText(next.tasks[key], now)))
-  const isAllDone = shown.keys.every(one => one.status === 'completed')
-  // reopened: it may be done again later
-  if (!isAllDone && next.doneAt !== undefined) next = { ...next, doneAt: undefined }
-  // told once, and only for a plan worked on here (a timed task), not one loaded done
-  if (isAllDone && next.doneAt === undefined && Object.keys(next.tasks).length > 0) {
-    next = { ...next, doneAt: now }
-    const timed = Object.values(next.tasks)
-    const usd = timed.reduce((sum, cost) => sum + cost.usd, 0)
-    const start = Math.min(...timed.map(cost => cost.startedAt))
-    const details = [timed.length > 0 ? duration(now - start) : '', usd >= 0.005 ? usdText(usd) : ''].filter(Boolean).join(' · ')
-    toast($, t.tasks.planDone(shown.file.title || (shown.file.path.split(/[\\/]/).pop() ?? ''), shown.keys.length, details))
-  }
-  const quiet = stalled(next, shown.keys, now, QUIET_MS)
-  if (quiet.length === 0) return next
-  const tasks = { ...next.tasks }
-  for (const key of quiet) {
-    const cost = tasks[key]
-    if (!cost) continue
-    toast($, t.tasks.stalled(titleOf(key), Math.round((now - (cost.lastAt ?? cost.startedAt)) / 60_000)))
-    tasks[key] = { ...cost, isWarned: true }
-  }
-  return { ...next, tasks }
-}
-
-async function writeBack($: EngineInterface, shown: { file: PlanFile; keys: ShownTask[] }): Promise<void> {
-  if (!isWritingBack || isWriting) return
-  const due = shown.keys.filter((one, i) => {
-    const own = shown.file.tasks[i]
-    return one.status === 'completed' && own !== undefined && taskStatus(own) !== 'completed'
-  })
-  if (due.length === 0 || !(await mayWrite($, shown.file.path))) return
-  isWriting = true
-  try {
-    // the file as shown, or nothing: one changed since is read again first
-    if ((await $.fs.stat(shown.file.path)).mtimeMs !== shown.file.mtimeMs) return
-    let text = await $.fs.read(shown.file.path)
-    let changed = false
-    for (const { key } of due) {
-      const at = shown.keys.findIndex(one => one.key === key)
-      const next = tickTask(text, key, shown.file.tasks[at]?.title)
-      if (next !== null) {
-        text = next
-        changed = true
-      }
-    }
-    if (!changed) return
-    await $.fs.write(shown.file.path, text)
-    const fresh = await loadPlanFile($, shown.file.path, shown.file.ledgerPath)
-    await update($, planFile, () => fresh, { lasts: 'transcript' })
-  } finally {
-    isWriting = false
-  }
-}
-
-// Starts and stops the clocks of the shown plan's tasks as they change, and
-// writes the ticks back to the file when asked to.
-async function trackPlan($: EngineInterface): Promise<void> {
-  const shown = await shownPlan($)
-  if (!shown) return
-  await noteRecent($, shown.file, shown.keys).catch(() => undefined)
-  const was = await costsOf($, shown.file.path)
-  const now = await $.clock.now()
-  const synced = syncClocks(was, shown.keys, now)
-  const next = await tell($, shown, was, synced, now)
-  if (next !== was) await keepCosts($, next)
-  await writeBack($, shown).catch(() => undefined)
-}
-
-// A spend the bars saw (dollars, and 5h percent from a reading of this
-// session's own): it goes to the shown plan's tasks under way.
-export async function chargePlan($: EngineInterface, usd: number, five: number): Promise<void> {
-  try {
-    const shown = await shownPlan($)
-    if (!shown) return
-    const was = await costsOf($, shown.file.path)
-    const now = await $.clock.now()
-    const clocked = syncClocks(was, shown.keys, now)
-    const next = charge(await tell($, shown, was, clocked, now), shown.keys, usd, five, now)
-    if (next !== was) await keepCosts($, next)
-  } catch {
-    // the next spend tries again
-  }
-}
-
-// Records a task's state, for this session and the next ones.
-async function setMark($: EngineInterface, path: string, key: string, status: TaskStatus): Promise<PlanMarks> {
-  const next = await update(
-    $,
-    marks,
-    was => ({ path, states: { ...(was && samePath(was.path, path) ? was.states : {}), [key]: status } }),
-    { lasts: 'transcript' },
-  )
-  try {
-    const kept = (await keptMarks($)).filter(one => !samePath(one.path, path))
-    await $.store.set('planMarks', [...kept, { path, states: next?.states ?? {} }].slice(-MAX_KEPT_PLANS))
-  } catch {
-    // the session keeps it
-  }
-  return next ?? { path, states: { [key]: status } }
-}
-
-// The pane's values are written with lasts: 'transcript', spelled at each
-// write as the engine's scan wants: they go with the conversation, so a
-// resumed session shows them.
+const RECENT_WORDS = ['ostatnie', 'lista', 'recent', 'list']
 
 const MARKS = { completed: '✔', in_progress: '▶', pending: '○' } as const
 
 export function filledCells(done: number, total: number, width: number): number {
   return total > 0 ? Math.round((done / total) * width) : 0
-}
-
-async function sessionDirs($: EngineInterface): Promise<string[]> {
-  const dirs: string[] = []
-  for (const ask of [() => $.session.cwd(), () => $.session.root()]) {
-    try {
-      dirs.push(await ask())
-    } catch {
-      // not known here
-    }
-  }
-  return dirs
-}
-
-async function isPlansLedger($: EngineInterface, ledgerPath: string, planPath: string): Promise<boolean> {
-  try {
-    if (!(await $.fs.exists(ledgerPath))) return false
-    return isLedgerOf(ledgerPath, await $.fs.read(ledgerPath), planPath)
-  } catch {
-    return false
-  }
-}
-
-// The plan's ledger: one a tool call named, else <base>/<slug>/progress.md
-// or a suffixed workspace of the same plan, in each folder a workspace may
-// sit in (beside the plan, up its folders, up the session's: the worktree).
-// A ledger whose first line names another plan is not this one's.
-async function findLedger($: EngineInterface, planPath: string): Promise<string | null> {
-  for (const seen of await read($, ledgers)) {
-    if (await isPlansLedger($, seen, planPath)) return seen
-  }
-  for (const base of ledgerBases(planPath, await sessionDirs($))) {
-    const exact = `${base}/${planSlug(planPath)}/progress.md`
-    if (await isPlansLedger($, exact, planPath)) return exact
-    let entries: { name: string; kind: string }[] = []
-    try {
-      entries = await $.fs.list(base)
-    } catch {
-      continue
-    }
-    for (const entry of entries) {
-      if (entry.kind !== 'dir' || !isWorkspaceOf(entry.name, planPath)) continue
-      const suffixed = `${base}/${entry.name}/progress.md`
-      if (suffixed !== exact && (await isPlansLedger($, suffixed, planPath))) return suffixed
-    }
-  }
-  return null
-}
-
-async function mtimeOf($: EngineInterface, path: string | null): Promise<number> {
-  if (!path) return 0
-  try {
-    return (await $.fs.stat(path)).mtimeMs
-  } catch {
-    return 0
-  }
-}
-
-// `knownLedger`: a ledger already found for this plan, kept while it exists.
-async function loadPlanFile($: EngineInterface, path: string, knownLedger?: string | null): Promise<PlanFile> {
-  const text = await $.fs.read(path)
-  const { mtimeMs } = await $.fs.stat(path)
-  const parsed = parsePlanFile(text)
-  // a plan run by subagent-driven-development keeps its progress in a ledger
-  const isKnownThere = knownLedger ? await $.fs.exists(knownLedger).catch(() => false) : false
-  const ledgerPath = isKnownThere && knownLedger ? knownLedger : await findLedger($, path)
-  let tasks = parsed.tasks
-  if (ledgerPath) {
-    try {
-      tasks = applyLedger(tasks, parseLedger(await $.fs.read(ledgerPath)))
-    } catch {
-      // the checkboxes alone
-    }
-  }
-  return { path, title: parsed.title, tasks, mtimeMs, ledgerPath, ledgerMtimeMs: await mtimeOf($, ledgerPath) }
-}
-
-// Re-reads the loaded plan file when it or its ledger changed on disk (a
-// ticked step, a task marked done), or when a ledger appeared beside it.
-async function refreshPlanFile($: EngineInterface): Promise<void> {
-  const loaded = await read($, planFile)
-  if (!loaded) return
-  try {
-    const { mtimeMs } = await $.fs.stat(loaded.path)
-    const ledgerPath = loaded.ledgerPath ? loaded.ledgerPath : await findLedger($, loaded.path)
-    const ledgerMtimeMs = await mtimeOf($, ledgerPath)
-    if (mtimeMs !== loaded.mtimeMs || ledgerPath !== (loaded.ledgerPath ?? null) || ledgerMtimeMs !== (loaded.ledgerMtimeMs ?? 0)) {
-      const fresh = await loadPlanFile($, loaded.path, ledgerPath)
-      await update($, planFile, () => fresh, { lasts: 'transcript' })
-    }
-  } catch {
-    // the file moved or is mid-write: keep what is shown, try next tick
-  }
-}
-
-function samePath(a: string, b: string): boolean {
-  const norm = (p: string) => p.replace(/\\/g, '/').toLowerCase()
-  return norm(a) === norm(b)
-}
-
-async function openPane($: EngineInterface, t: Strings): Promise<boolean> {
-  const isOpen = (await $.ui.panes()).some(p => p.id === PANE)
-  if (isOpen) return true
-  return (await $.ui.open({ id: PANE, title: t.tasks.paneTitle })).isPlaced
-}
-
-// written/read: a file Claude touched; ledger: the plan a ledger names (held
-// to the same test of looking like a plan); approved: plan mode's own file
-type Adoption = 'written' | 'read' | 'ledger' | 'approved'
-
-// A markdown file Claude wrote, edited or read becomes the shown plan when it
-// looks like one (tasks whose progress can be followed). One it only read
-// does not push aside another plan still under way unless named as a plan.
-async function adoptPlanFile($: EngineInterface, t: Strings, path: string, how: Adoption, knownLedger?: string): Promise<void> {
-  const before = await read($, planFile)
-  if (before && samePath(before.path, path)) {
-    // the shown plan, edited: read it again now
-    const loaded = await loadPlanFile($, path, knownLedger ?? before.ledgerPath)
-    await update($, planFile, () => loaded, { lasts: 'transcript' })
-    return
-  }
-  const text = await $.fs.read(path)
-  const parsed = parsePlanFile(text)
-  const isPlan = how === 'approved' ? parsed.tasks.length >= MIN_PLAN_TASKS : looksLikePlan(parsed, path)
-  if (!isPlan) return
-  // a file Claude only read never pushes aside a plan still under way
-  if (how === 'read' && (await isUnderWay($))) return
-  const loaded = await loadPlanFile($, path, knownLedger)
-  await update($, planFile, () => loaded, { lasts: 'transcript' })
-  await recallMarks($, path)
-  await openPane($, t)
-}
-
-// A ledger Claude writes, edits, reads or appends to: the shown plan follows
-// it when it is that plan's, else the plan it names is loaded, wherever the
-// workspace is (a worktree far from the plan file).
-async function adoptLedger($: EngineInterface, t: Strings, ledgerPath: string): Promise<void> {
-  let text: string
-  try {
-    text = await $.fs.read(ledgerPath)
-  } catch {
-    return
-  }
-  const loaded = await read($, planFile)
-  if (loaded && isLedgerOf(ledgerPath, text, loaded.path)) {
-    const fresh = await loadPlanFile($, loaded.path, ledgerPath)
-    await update($, planFile, () => fresh, { lasts: 'transcript' })
-    return
-  }
-  // the plan it names is loaded only in place of none, or of a finished one
-  if (await isUnderWay($)) return
-  const named = ledgerPlan(text)
-  if (!named || !/\.(md|markdown)$/i.test(named)) return
-  for (const candidate of planCandidates(ledgerPath, named)) {
-    const isThere = await $.fs.exists(candidate).catch(() => false)
-    if (isThere) {
-      await adoptPlanFile($, t, candidate, 'ledger', ledgerPath).catch(() => undefined)
-      return
-    }
-  }
-}
-
-// Ledgers a tool call names: kept for findLedger, which takes one only as
-// the shown plan's own. One Claude named itself (a write, an append, a path
-// it passed) is followed too and may load the plan it names; one only seen in
-// a tool's output (the folder sdd-workspace prints) is not.
-async function noteLedgers($: EngineInterface, t: Strings, found: string[], isNamedByClaude: boolean): Promise<void> {
-  if (found.length === 0) return
-  const known = await read($, ledgers)
-  const fresh = found.filter(path => /^([A-Za-z]:)?\//.test(path.replace(/\\/g, '/')) && !known.some(one => samePath(one, path)))
-  if (fresh.length > 0) {
-    await update($, ledgers, list => [...list, ...fresh].slice(-MAX_LEDGERS), { lasts: 'transcript' })
-  }
-  if (isNamedByClaude) {
-    for (const path of found) await adoptLedger($, t, path).catch(() => undefined)
-  } else if (await read($, planFile)) {
-    await refreshPlanFile($)
-  }
-}
-
-// Every string in a value, joined: where a path may hide in a tool's input or result.
-function stringsOf(value: unknown, out: string[] = [], depth = 0): string[] {
-  if (typeof value === 'string') out.push(value)
-  else if (depth < 6 && value && typeof value === 'object') {
-    for (const inner of Object.values(value as Record<string, unknown>)) stringsOf(inner, out, depth + 1)
-  }
-  return out
 }
 
 // The session-start half of the pane, called from the module's one
@@ -649,12 +118,9 @@ export function registerTasks(
   t: Strings,
   options: TaskOptions = { isGuiding: true, isCosted: true, isWritingBack: false, isToasting: true },
 ): void {
-  isWritingBack = options.isWritingBack
+  configureProgress({ isWritingBack: options.isWritingBack, isToasting: options.isToasting, t })
   // what Claude read or the person chose belongs to this registration alone
-  writable = []
-  touched = []
-  isToasting = options.isToasting
-  strings = t
+  resetGrants()
   // While a plan is shown and not finished, the model is told to keep the
   // task list in step with it: the pane then follows work nobody narrates.
   on('prompt.compose', async ($, e, next) => {
@@ -699,7 +165,6 @@ export function registerTasks(
     return ran
   })
 
-
   // The model's own report on the plan: what the pane shows over the rest.
   on('tool.call', { tool: /^mcp__usage-limits__plan_progress$/ }, async ($, e) => {
     const input = e as unknown as { task?: unknown; status?: unknown; plan?: unknown }
@@ -709,7 +174,7 @@ export function registerTasks(
     if (named) {
       const before = await read($, planFile)
       if (!before || !samePath(before.path, named)) {
-        const isOwn = touched.some(one => samePath(one, named)) && /\.(md|markdown)$/i.test(named)
+        const isOwn = isTouched(named) && /\.(md|markdown)$/i.test(named)
         if (isOwn) await adoptPlanFile($, t, named, 'approved').catch(() => undefined)
         const after = await read($, planFile)
         if (!after || !samePath(after.path, named)) {

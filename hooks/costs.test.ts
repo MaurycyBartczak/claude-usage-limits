@@ -1,7 +1,7 @@
 import { test, expect } from 'claude-code/testing'
 
 import type { PlanCosts } from '../types'
-import { toastSafe } from './tasks'
+import { toastSafe } from './plan-progress'
 import { charge, duration, finishedBetween, forecastPlan, stalled, syncClocks, usdText } from './costs'
 
 const MIN = 60_000

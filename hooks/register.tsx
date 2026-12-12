@@ -7,7 +7,8 @@ import type { Alert } from './alerts'
 import { tokens } from './format'
 import { STRINGS, languageOf } from './i18n'
 import type { Strings } from './i18n'
-import { agentDone, chargePlan, registerTasks, startTasks } from './tasks'
+import { agentDone, chargePlan } from './plan-progress'
+import { registerTasks, startTasks } from './tasks'
 import {
   addCost,
   addLimits,
