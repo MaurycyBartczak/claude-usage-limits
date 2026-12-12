@@ -597,9 +597,11 @@ function stringsOf(value: unknown, out: string[] = [], depth = 0): string[] {
 // session.start hook: the command and the plan file's watch.
 // A plan the person picked (/zadania, a recent one, the desktop menu): shown,
 // its earlier reports recalled, the pane opened, and it may be written back.
-async function showPlan($: EngineInterface, t: Strings, path: string): Promise<PlanFile> {
+// `isTyped`: the person typed the path (/zadania <file>), which also lets
+// write-back change it; a pick from a list or a menu does not.
+async function showPlan($: EngineInterface, t: Strings, path: string, isTyped = false): Promise<PlanFile> {
   const loaded = await loadPlanFile($, path)
-  allowWrite(path)
+  if (isTyped) allowWrite(path)
   await update($, planFile, () => loaded, { lasts: 'transcript' })
   await recallMarks($, path)
   await openPane($, t)
@@ -758,7 +760,7 @@ export function registerTasks(
     if (target) {
       const arg = target
       try {
-        const loaded = await showPlan($, t, arg)
+        const loaded = await showPlan($, t, arg, !picked)
         const steps = loaded.tasks.reduce((n, task) => n + task.total, 0)
         return { text: t.tasks.loaded(loaded.title || arg, loaded.tasks.length, steps) }
       } catch (error) {
@@ -880,9 +882,21 @@ export function registerTasks(
 
   // Desktop: right-click a plan file's path in the transcript to show it here.
   on('ui.render', { component: 'ContextMenu' }, async ($, e, next) => {
-    const picked = (e.props.selection?.text ?? e.props.link?.text ?? e.props.link?.href ?? '').trim().replace(/^file:\/\/\/?/, '')
-    const path = /^[^\n]{1,400}\.(md|markdown)$/i.test(picked) ? decodeURI(picked) : ''
+    const raw = (e.props.selection?.text ?? e.props.link?.text ?? e.props.link?.href ?? '').trim().replace(/^file:\/\/\/?/, '')
+    // decoded first, then the value used is the one checked: one line, no
+    // control or format character, no "..", a markdown file
+    let picked = ''
+    try {
+      picked = decodeURI(raw)
+    } catch {
+      return next(e)
+    }
+    const isPath =
+      /^[^\p{Cc}\p{Cf}\u2028\u2029]{1,400}\.(md|markdown)$/iu.test(picked) && !/(^|[\\/])\.\.([\\/]|$)/.test(picked)
+    const path = isPath ? picked : ''
     if (!path || !(await $.fs.exists(path).catch(() => false))) return next(e)
+    const text = await $.fs.read(path).catch(() => '')
+    if (!looksLikePlan(parsePlanFile(text), path) && parsePlanFile(text).tasks.length < MIN_PLAN_TASKS) return next(e)
     const { Box, Button, Text } = $.ui.resolve(e)
     const load = () => showPlan($, t, path)
     return (
@@ -992,7 +1006,8 @@ export function registerTasks(
             await trackPlan($).catch(() => undefined)
           }
           // →: asks Claude, in the prompt, to carry on from this task
-          const carryOn = () => (file ? $.prompt.fill({ text: t.tasks.carryOn(file.path, key), mode: 'insert' }) : undefined)
+          const carryOn = () =>
+            file ? $.prompt.fill({ text: t.tasks.carryOn(promptSafePath(file.path), promptSafePath(key).slice(0, 80)), mode: 'insert' }) : undefined
           return (
             <Box key={`file-${i}`} flexDirection="column">
             <Box key="row" flexDirection="row">

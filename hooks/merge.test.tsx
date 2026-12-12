@@ -503,6 +503,12 @@ test('right-clicking a plan file path on desktop shows the plan in the pane', as
   const other = await menu('just some words')
   expect(await other.find({ type: 'Button' })).toBeUndefined()
   await other.unmount()
+  // a path encoded to hide a line break, or stepping up with "..", is refused
+  for (const sly of [`C:/repos/docs/plans/x%0A.md`, 'C:/repos/docs/../docs/plans/plugin.md']) {
+    const refused = await menu(sly)
+    expect(await refused.find({ type: 'Button' })).toBeUndefined()
+    await refused.unmount()
+  }
   const ui = await menu(` ${PLAN_PATH} `)
   await ui.press({ key: 'load-plan' })
   await ui.unmount()
