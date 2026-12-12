@@ -1,5 +1,6 @@
 {
   "name": "claude-usage-limits",
+  "description": "Claude usage limits above the prompt, and a pane that follows the tasks of a plan",
   "owner": { "name": "MaurycyBartczak" },
   "plugins": [{ "name": "usage-limits", "source": "./" }]
 }
