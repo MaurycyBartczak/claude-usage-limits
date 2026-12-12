@@ -28,9 +28,13 @@ const PLAN_PATH = 'C:/repos/docs/plans/plugin.md'
 const LEDGER_PATH = 'D:/wt/plugin/api/.superpowers/sdd/plugin/progress.md'
 
 // Files on a fake disk, the engine's tools as core answers them, and panes.
-function engine(on: On, files: Record<string, string>, links: string[] = []) {
+function engine(on: On, files: Record<string, string>, links: string[] = [], dirs: { cwd: string; root?: string } = { cwd: 'C:/elsewhere' }) {
   const panes: string[] = []
-  const norm = (p: string) => p.replace(/\\/g, '/')
+  // a relative path is read from the folder the session is in at that moment
+  const norm = (p: string) => {
+    const path = p.replace(/\\/g, '/')
+    return /^([A-Za-z]:)?\//.test(path) ? path : `${dirs.cwd.replace(/\\/g, '/')}/${path}`
+  }
   let id = 0
   on('fs.read', (_$, e) => {
     const text = files[norm((e as { path: string }).path)]
@@ -48,7 +52,8 @@ function engine(on: On, files: Record<string, string>, links: string[] = []) {
     files[norm(e.path)] = e.text
     return { value: undefined } as never
   })
-  on('session.cwd', () => ({ value: 'C:/elsewhere' }) as never)
+  on('session.cwd', () => ({ value: dirs.cwd }) as never)
+  if (dirs.root) on('session.root', () => ({ value: dirs.root }) as never)
   const store = new Map<string, unknown>()
   on('store.get', (_$, e) => ({ value: store.get(e.key) }) as never)
   on('store.set', (_$, e) => {
@@ -537,4 +542,53 @@ test('recent plans: listed with their progress, picked by number or a press', as
   await ui.press({ key: 'recent-0' })
   expect(await ui.find({ type: 'Text', text: /Plan testowy  1\/3|Plan testowy — sklep  1\/3/ })).toBeDefined()
   await ui.unmount()
+})
+
+test('a plan typed by a relative path stays the same plan after Claude moves to another folder', async ($, on) => {
+  const dirs = { cwd: 'C:\\repos', root: 'C:\\repos' }
+  engine(on, { [PLAN_PATH]: PLAN }, [], dirs)
+  const run = async (args: string) =>
+    String(((await $.command.run({ command: 'zadania', args, origin: 'user', presentation: {} } as never)) as { text?: string }).text)
+  const relative = PLAN_PATH.replace('C:/repos/', '')
+  expect(await run(`./${relative}`)).toContain('Wczytano plan')
+
+  // a shell cd: the session's folder moves, the project root stays
+  dirs.cwd = 'C:\\repos\\docs'
+  await $.tool.call({ tool: 'Read', file_path: PLAN_PATH } as never)
+  const listed = await run('ostatnie')
+  expect(listed).toContain('1. ')
+  expect(listed).not.toContain('2. ')
+  expect(await run('1')).toContain('Wczytano plan')
+  // typed again from there: not under the new folder, so under the root
+  expect(await run(relative)).toContain('Wczytano plan')
+  expect(await run('ostatnie')).not.toContain('2. ')
+})
+
+test('a press passing through done does not tick the file; one left on done does, once settled', { options: { planWriteBack: true } }, async ($, on) => {
+  const files: Record<string, string> = { [PLAN_PATH]: PLAN }
+  engine(on, files)
+  let now = 1000
+  on('clock.now', () => ({ value: now }) as never)
+  await $.command.run({ command: 'zadania', args: PLAN_PATH, origin: 'user', presentation: {} } as never)
+  const press = async (times: number) => {
+    for (let i = 0; i < times; i++) {
+      const ui = await mountPane($)
+      await ui.press({ key: 'tick-0' })
+      await ui.unmount()
+    }
+  }
+  // any later look at the plan
+  const look = () => $.tool.call({ tool: 'mcp__usage-limits__plan_progress', task: 'B1', status: 'in_progress' } as never)
+
+  await press(3)
+  now += 6000
+  await look()
+  expect(files[PLAN_PATH]).toBe(PLAN)
+
+  await press(2)
+  await look()
+  expect(files[PLAN_PATH]).toBe(PLAN)
+  now += 6000
+  await look()
+  expect(files[PLAN_PATH]).toContain('- [x] **Krok 1:** test\n- [x] **Krok 2:** kod\n\n### Task B1')
 })

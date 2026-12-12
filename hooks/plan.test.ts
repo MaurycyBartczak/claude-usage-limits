@@ -5,6 +5,7 @@ import {
   idsIn,
   isLedgerFor,
   isLedgerOf,
+  joinPath,
   ledgerCandidates,
   ledgerPlan,
   ledgersIn,
@@ -287,4 +288,12 @@ test('a task marked done in the plan text: its checkboxes ticked, or a ✅ on a 
   // mixed line endings stay as they were; a cancelled step stays cancelled
   const mixed = '## Task 1\r\n- [-] anulowany\n- [ ] otwarty\r\n## Task 2\n- [ ] b'
   expect(tickTask(mixed, '1')).toBe('## Task 1\r\n- [-] anulowany\n- [x] otwarty\r\n## Task 2\n- [ ] b')
+})
+
+test('a relative path is joined to its folder, its dots taken out', () => {
+  expect(joinPath('C:\\repos', './docs/a.md')).toBe('C:\\repos\\docs\\a.md')
+  expect(joinPath('C:\\repos\\docs', '..\\plans\\a.md')).toBe('C:\\repos\\plans\\a.md')
+  expect(joinPath('/home/me/', 'a.md')).toBe('/home/me/a.md')
+  expect(joinPath('/', 'a.md')).toBe('/a.md')
+  expect(joinPath('C:\\', '../../a.md')).toBe('C:\\a.md')
 })

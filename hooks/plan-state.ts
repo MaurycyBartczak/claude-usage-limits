@@ -5,7 +5,7 @@ import type { EngineInterface } from 'claude-code'
 
 import type { RecentPlan, PlanCosts, PlanFile, PlanMarks, PlanTask, Task, TaskStatus } from '../types'
 import type { ShownTask } from './costs'
-import { applyMarks, markKey, mergeTasks, taskStatus } from './plan'
+import { applyMarks, isAbsolute, joinPath, markKey, mergeTasks, taskStatus } from './plan'
 
 // plans listed as shown lately, the newest first
 export const MAX_RECENT = 10
@@ -15,7 +15,8 @@ export const recent = atom({ plugin: 'usage-limits', key: 'recent' } as const, [
 export async function keptRecent($: EngineInterface): Promise<RecentPlan[]> {
   try {
     const kept = (await $.store.get('recentPlans')) as RecentPlan[] | undefined
-    return Array.isArray(kept) ? kept : []
+    // a relative path, as older versions kept, means nothing from another folder
+    return Array.isArray(kept) ? kept.filter(one => isAbsolute(one.path)) : []
   } catch {
     return []
   }
@@ -177,4 +178,16 @@ export async function sessionDirs($: EngineInterface): Promise<string[]> {
     }
   }
   return dirs
+}
+
+// The path a plan is known by, whatever folder the session is in later: a
+// shell cd moves what a relative one means. Taken from the folder the session
+// is in, else from the project's root.
+export async function absolutePath($: EngineInterface, path: string): Promise<string> {
+  if (isAbsolute(path) || path.startsWith('~')) return path
+  const candidates = (await sessionDirs($)).map(dir => joinPath(dir, path))
+  for (const candidate of candidates) {
+    if (await $.fs.exists(candidate).catch(() => false)) return candidate
+  }
+  return candidates[0] ?? path
 }

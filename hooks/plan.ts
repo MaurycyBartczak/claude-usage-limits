@@ -748,6 +748,26 @@ function slashed(path: string): string {
   return path.replace(/\\/g, '/')
 }
 
+export function isAbsolute(path: string): boolean {
+  return /^([A-Za-z]:)?[\\/]/.test(path)
+}
+
+// A relative path under a folder, with its "." and ".." taken out, in the
+// folder's own separators.
+export function joinPath(dir: string, path: string): string {
+  const parts = dir.split(/[\\/]/)
+  for (const part of path.split(/[\\/]/)) {
+    if (part === '' || part === '.') continue
+    if (part === '..') {
+      if (parts.length > 1) parts.pop()
+    } else {
+      if (parts.length > 1 && parts[parts.length - 1] === '') parts.pop()
+      parts.push(part)
+    }
+  }
+  return parts.join(dir.includes('\\') ? '\\' : '/')
+}
+
 // A plan's workspace name: its file name without .md.
 export function planSlug(planPath: string): string {
   return (slashed(planPath).split('/').pop() ?? '').replace(/\.md$/i, '')

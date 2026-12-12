@@ -26,6 +26,15 @@ let isWritingBack = false
 
 let isWriting = false
 
+// A press on a task passes through done on its way round, and a tick in the
+// file is not taken back: after a press the file waits for it to settle.
+const SETTLE_MS = 5000
+let heldUntil = 0
+
+export function holdWriteBack(now: number): void {
+  heldUntil = now + SETTLE_MS
+}
+
 // toasts when a task or the plan is done, and when a task stalls
 let isToasting = true
 
@@ -167,7 +176,7 @@ export async function trackPlan($: EngineInterface): Promise<void> {
   const synced = syncClocks(was, shown.keys, now)
   const next = await tell($, shown, was, synced, now)
   if (next !== was) await keepCosts($, next)
-  await writeBack($, shown).catch(() => undefined)
+  if (now >= heldUntil) await writeBack($, shown).catch(() => undefined)
 }
 
 // A spend the bars saw (dollars, and 5h percent from a reading of this
@@ -189,6 +198,7 @@ export async function chargePlan($: EngineInterface, usd: number, five: number):
 // The switches /config sets, and the strings notices are written in.
 export function configureProgress(options: { isWritingBack: boolean; isToasting: boolean; t: Strings }): void {
   isWritingBack = options.isWritingBack
+  heldUntil = 0
   isToasting = options.isToasting
   strings = options.t
 }

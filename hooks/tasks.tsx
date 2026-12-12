@@ -24,7 +24,7 @@ import {
 } from './plan'
 import { AWAKE, afterLook, onTick } from './watch'
 import type { Watch } from './watch'
-import { keptRecent, recallMarks, shownPlan, setMark, samePath } from './plan-state'
+import { absolutePath, keptRecent, recallMarks, shownPlan, setMark, samePath } from './plan-state'
 import {
   PANE,
   MIN_PLAN_TASKS,
@@ -39,7 +39,7 @@ import {
   stringsOf,
   resetGrants,
 } from './plan-files'
-import { forgetAgent, dispatched, trackPlan, configureProgress } from './plan-progress'
+import { forgetAgent, dispatched, holdWriteBack, trackPlan, configureProgress } from './plan-progress'
 
 // the state this module reads and writes, declared here as the engine's scan wants
 const recent = atom({ plugin: 'usage-limits', key: 'recent' } as const, [])
@@ -76,7 +76,8 @@ export function filledCells(done: number, total: number, width: number): number 
 // its earlier reports recalled, the pane opened, and it may be written back.
 // `isTyped`: the person typed the path (/zadania <file>), which also lets
 // write-back change it; a pick from a list or a menu does not.
-async function showPlan($: EngineInterface, t: Strings, path: string, isTyped = false): Promise<PlanFile> {
+async function showPlan($: EngineInterface, t: Strings, given: string, isTyped = false): Promise<PlanFile> {
+  const path = await absolutePath($, given)
   const loaded = await loadPlanFile($, path)
   if (isTyped) allowWrite(path)
   await update($, planFile, () => loaded, { lasts: 'transcript' })
@@ -487,6 +488,9 @@ export function registerTasks(
           const cycle = async () => {
             if (!file || !key) return
             const next = status === 'pending' ? 'in_progress' : status === 'in_progress' ? 'completed' : 'pending'
+            // the watch writes it once it settles
+            wake()
+            holdWriteBack(await $.clock.now())
             await setMark($, file.path, key, next)
             await trackPlan($).catch(() => undefined)
           }

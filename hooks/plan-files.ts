@@ -17,7 +17,7 @@ import {
   planCandidates,
   planSlug,
 } from './plan'
-import { MAX_LEDGERS, recallMarks, isUnderWay, samePath, sessionDirs } from './plan-state'
+import { absolutePath, MAX_LEDGERS, recallMarks, isUnderWay, samePath, sessionDirs } from './plan-state'
 
 // the state this module reads and writes, declared here as the engine's scan wants
 const planFile = atom({ plugin: 'usage-limits', key: 'planFile' } as const, null)
@@ -177,7 +177,8 @@ export type Adoption = 'written' | 'read' | 'ledger' | 'approved'
 // A markdown file Claude wrote, edited or read becomes the shown plan when it
 // looks like one (tasks whose progress can be followed). One it only read
 // does not push aside another plan still under way unless named as a plan.
-export async function adoptPlanFile($: EngineInterface, t: Strings, path: string, how: Adoption, knownLedger?: string): Promise<void> {
+export async function adoptPlanFile($: EngineInterface, t: Strings, given: string, how: Adoption, knownLedger?: string): Promise<void> {
+  const path = await absolutePath($, given)
   const before = await read($, planFile)
   if (before && samePath(before.path, path)) {
     // the shown plan, edited: read it again now
