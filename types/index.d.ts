@@ -35,6 +35,17 @@ export type TaskCost = { startedAt: number; endedAt?: number; usd: number; five:
 // `doneAt`: when the person was told the whole plan is done
 export type PlanCosts = { path: string; tasks: Record<string, TaskCost>; doneAt?: number }
 
+// What a subagent-driven plan task is at: implementing, a spec or quality
+// review, fixing what one found.
+export type Stage = 'implement' | 'spec' | 'quality' | 'review' | 'fix'
+
+// The stage of each task of one plan, and how many fix rounds it took.
+export type PlanStages = { path: string; tasks: Record<string, { stage: Stage; fixes: number }> }
+
+// A subagent the main loop dispatched and that has not finished: `agentId`
+// once a background one is launched; `task`, the plan task's key.
+export type RunningAgent = { id: string; agentId?: string; task?: string; stage: Stage | null; label: string; startedAt: number }
+
 // One day of use, summed over every session: "2026-10-19", local time.
 export type DayRecord = {
   day: string
@@ -58,6 +69,8 @@ declare module 'claude-code' {
       ledgers: string[]
       marks: PlanMarks | null
       costs: PlanCosts | null
+      stages: PlanStages | null
+      agents: RunningAgent[]
       days: DayRecord[]
       readingAt: number | null
       calib: Record<string, number>

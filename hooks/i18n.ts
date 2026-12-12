@@ -36,6 +36,8 @@ export type Strings = {
     taskDone: (title: string, details: string) => string
     planDone: (title: string, tasks: number, details: string) => string
     stalled: (title: string, minutes: number) => string
+    stages: Record<'implement' | 'spec' | 'quality' | 'review' | 'fix', string>
+    fixRounds: (rounds: number) => string
     current: string
     empty: string[]
   }
@@ -91,6 +93,14 @@ export const STRINGS: Record<Language, Strings> = {
       taskDone: (title, details) => `✔ ${title}${details ? ` (${details})` : ''}`,
       planDone: (title, tasks, details) => `Plan „${title}” ukończony: ${tasks} zadań${details ? `, ${details}` : ''}.`,
       stalled: (title, minutes) => `„${title}” w toku, ale od ${minutes} min nic się nie dzieje.`,
+      stages: {
+        implement: 'implementacja',
+        spec: 'przegląd specyfikacji',
+        quality: 'przegląd jakości',
+        review: 'przegląd',
+        fix: 'poprawki',
+      },
+      fixRounds: n => `rundy poprawek: ${n}`,
       current: 'Bieżące zadania',
       empty: [
         'Brak zadań.',
@@ -147,6 +157,14 @@ export const STRINGS: Record<Language, Strings> = {
       taskDone: (title, details) => `✔ ${title}${details ? ` (${details})` : ''}`,
       planDone: (title, tasks, details) => `Plan "${title}" done: ${tasks} tasks${details ? `, ${details}` : ''}.`,
       stalled: (title, minutes) => `"${title}" is under way, but nothing has happened for ${minutes} min.`,
+      stages: {
+        implement: 'implementing',
+        spec: 'spec review',
+        quality: 'quality review',
+        review: 'review',
+        fix: 'fixing',
+      },
+      fixRounds: n => `fix rounds: ${n}`,
       current: 'Current tasks',
       empty: [
         'No tasks yet.',

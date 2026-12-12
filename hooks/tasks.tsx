@@ -1,7 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
-import type { LimitWindow, PlanCosts, PlanFile, PlanMarks, PlanTask, Task, TaskCost, TaskStatus } from '../types'
+import type { LimitWindow, PlanCosts, PlanFile, PlanMarks, PlanStages, PlanTask, RunningAgent, Task, TaskCost, TaskStatus } from '../types'
+import { liveAgents, nextStages, stageOf } from './sdd'
 import { charge, duration, elapsed, finishedBetween, forecastPlan, stalled, syncClocks, usdText } from './costs'
 import type { ShownTask } from './costs'
 import type { Strings } from './i18n'
@@ -49,6 +50,10 @@ const marks = atom({ plugin: 'usage-limits', key: 'marks' } as const, null)
 const MAX_KEPT_PLANS = 20
 // what the shown plan's tasks took (time, dollars, 5h percent)
 const costs = atom({ plugin: 'usage-limits', key: 'costs' } as const, null)
+// subagents under way, and the stage of each subagent-driven task
+const agents = atom({ plugin: 'usage-limits', key: 'agents' } as const, [])
+const stages = atom({ plugin: 'usage-limits', key: 'stages' } as const, null)
+let agentSeq = 0
 // the bars' figures, read for the plan's forecast
 const windows = atom({ plugin: 'usage-limits', key: 'windows' } as const, [])
 const calibUsd = atom({ plugin: 'usage-limits', key: 'calibUsd' } as const, {})
@@ -185,6 +190,47 @@ function toast($: EngineInterface, text: string): void {
 function costText(cost: TaskCost | undefined, now: number): string {
   if (!cost) return ''
   return [duration(elapsed(cost, now)), cost.usd >= 0.005 ? usdText(cost.usd) : ''].filter(Boolean).join(' · ')
+}
+
+async function forgetAgent($: EngineInterface, isIt: (one: RunningAgent) => boolean): Promise<void> {
+  if ((await read($, agents)).some(isIt)) await update($, agents, list => list.filter(one => !isIt(one)))
+}
+
+// A background subagent's run ended (its turn.complete, raised in register).
+export async function agentDone($: EngineInterface, agentId: string): Promise<void> {
+  await forgetAgent($, one => one.agentId === agentId).catch(() => undefined)
+}
+
+// A subagent the main loop dispatches: the plan task it is for (named in its
+// description, else the one task under way) starts, takes the stage, and
+// lists the subagent under it. Null when no plan is shown.
+async function dispatched($: EngineInterface, description: string, subagentType?: string): Promise<RunningAgent | null> {
+  const file = await read($, planFile)
+  if (!file) return null
+  const reported = await read($, marks)
+  const ids = startedBy(description, file.tasks)
+  for (const id of ids) {
+    const was = reported && samePath(reported.path, file.path) ? reported.states[id] : undefined
+    if (was === undefined) await setMark($, file.path, id, 'in_progress')
+  }
+  await trackPlan($).catch(() => undefined)
+  const shown = await shownPlan($)
+  const under = shown?.keys.filter(one => one.status === 'in_progress') ?? []
+  const task = ids[0] ?? (under.length === 1 ? under[0]?.key : undefined)
+  const stage = stageOf(description, subagentType)
+  if (task && stage) {
+    await update(
+      $,
+      stages,
+      was => nextStages(was && samePath(was.path, file.path) ? was : { path: file.path, tasks: {} }, task, stage),
+      { lasts: 'transcript' },
+    )
+  }
+  const now = await $.clock.now()
+  const label = (subagentType && subagentType !== 'general-purpose' ? subagentType : description).slice(0, 60)
+  const entry: RunningAgent = { id: `a${++agentSeq}-${now}`, task, stage, label, startedAt: now }
+  await update($, agents, list => [...liveAgents(list, now), entry])
+  return entry
 }
 
 // Tells the person what just finished, and what has stalled.
@@ -548,20 +594,35 @@ export function registerTasks(
     }
   })
 
-  // A subagent dispatched for a plan task ("Implement Task A1") starts it.
+  // A subagent dispatched for a plan task ("Implement Task A1") starts it,
+  // shows under it while it runs, and sets its stage (implementer, spec or
+  // quality reviewer, a fix round).
   on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
-    const ran = await next(e)
-    if (ran.deny === undefined && e.agentId === undefined) {
-      const file = await read($, planFile)
-      const shown = await read($, marks)
-      for (const id of file ? startedBy(e.description ?? '', file.tasks) : []) {
-        const reported = shown && file && samePath(shown.path, file.path) ? shown.states[id] : undefined
-        if (file && reported === undefined) await setMark($, file.path, id, 'in_progress')
+    if (e.agentId !== undefined) return next(e)
+    const entry = await dispatched($, e.description ?? '', e.subagent_type).catch(() => null)
+    let ran: Awaited<ReturnType<typeof next>>
+    try {
+      ran = await next(e)
+    } catch (error) {
+      if (entry) await forgetAgent($, one => one.id === entry.id).catch(() => undefined)
+      throw error
+    }
+    if (entry) {
+      try {
+        const result = (ran as { result?: { status?: string; agentId?: string } }).result
+        if (ran.deny === undefined && !ran.isError && result?.status === 'async_launched' && result.agentId) {
+          const agentId = result.agentId
+          await update($, agents, list => list.map(one => (one.id === entry.id ? { ...one, agentId } : one)))
+        } else {
+          await forgetAgent($, one => one.id === entry.id)
+        }
+      } catch {
+        // the time limit drops it
       }
-      await trackPlan($).catch(() => undefined)
     }
     return ran
-  }).catch(($, e, next) => next(e))
+  })
+
 
   // The model's own report on the plan: what the pane shows over the rest.
   on('tool.call', { tool: /^mcp__usage-limits__plan_progress$/ }, async ($, e) => {
@@ -751,6 +812,29 @@ export function registerTasks(
       taken && shown
         ? forecastPlan(taken, shown.keys, now, fiveWindow?.percentUsed ?? null, (await read($, calibUsd)).five_hour)
         : null
+    // the subagents under each task, and the stage it is at
+    const running = await read($, agents)
+    const staged = await read($, stages)
+    const stagesOf = file && staged && samePath(staged.path, file.path) ? staged.tasks : {}
+    const agentNow = running.length > 0 ? (taken ? now : await $.clock.now()) : 0
+    const workLine = (i: number) => {
+      const key = shown?.keys[i]?.key ?? ''
+      const status = shown?.keys[i]?.status
+      const stage = stagesOf[key]
+      const mine = running.filter(one => one.task === key && agentNow - one.startedAt < 3 * 60 * 60_000)
+      if (mine.length === 0 && (status !== 'in_progress' || !stage)) return ''
+      const parts: string[] = []
+      if (mine.length > 0) {
+        for (const one of mine) {
+          const what = one.stage ? t.tasks.stages[one.stage] : one.label
+          parts.push(one.stage ? `${what} (${one.label}, ${duration(agentNow - one.startedAt)})` : `${what} (${duration(agentNow - one.startedAt)})`)
+        }
+      } else if (stage) {
+        parts.push(t.tasks.stages[stage.stage])
+      }
+      if (stage && stage.fixes > 0) parts.push(t.tasks.fixRounds(stage.fixes))
+      return `   ↳ ${parts.join(' · ')}`
+    }
     // "12 min · $0.84" for a task started, measured while it ran
     const costLine = (i: number) => {
       const cost = taken && shown ? taken.tasks[shown.keys[i]?.key ?? ''] : undefined
@@ -799,8 +883,10 @@ export function registerTasks(
         ) : null}
         {planTasks.map((task, i) => {
           const status = taskStatus(task)
+          const work = workLine(i)
           return (
-            <Box key={`file-${i}`} flexDirection="row">
+            <Box key={`file-${i}`} flexDirection="column">
+            <Box key="row" flexDirection="row">
               <Box flexGrow={1} flexShrink={1}>
                 {status === 'completed' ? (
                   <Text color="success" wrap="truncate-end">
@@ -818,6 +904,12 @@ export function registerTasks(
               </Box>
               {costLine(i) ? <Text dimColor>{costLine(i)}</Text> : null}
               {task.total > 0 ? <Text dimColor>{` ${task.done}/${task.total}`}</Text> : null}
+            </Box>
+            {work ? (
+              <Text key="work" dimColor wrap="truncate-end">
+                {work}
+              </Text>
+            ) : null}
             </Box>
           )
         })}

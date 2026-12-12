@@ -53,6 +53,7 @@ function engine(on: On, files: Record<string, string>) {
   on('tool.call', (_$, e) => {
     if (e.tool === 'TaskCreate') return { result: { task: { id: String(++id), subject: e.subject } } } as never
     if (e.tool === 'TaskUpdate') return { result: { success: true, taskId: e.taskId, updatedFields: [] } } as never
+    if (e.tool === 'Agent') return { result: (e as unknown as { resultIs?: unknown }).resultIs ?? { status: 'completed' } } as never
     if (e.tool === 'Bash') return { result: { stdout: (e as unknown as { stdoutIs: string }).stdoutIs ?? '', stderr: '' } } as never
     return { result: {} } as never
   })
@@ -401,5 +402,47 @@ test('write-back leaves alone a plan Claude only read outside the session, or on
   expect(files[PLAN_PATH]).toBe(PLAN)
   const ui = await mountPane($)
   expect(await ui.find({ type: 'Text', text: /✔ Task A1/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a subagent under way shows under its task with its stage; fix rounds are counted', async ($, on) => {
+  engine(on, { [PLAN_PATH]: PLAN })
+  let now = 0
+  let launch = 0
+  on('clock.now', () => ({ value: now }) as never)
+  on('turn.complete', () => ({ text: '' }) as never)
+  // each one launched in the background
+  const dispatch = (description: string, subagent_type?: string) =>
+    $.tool.call({
+      tool: 'Agent',
+      description,
+      prompt: '',
+      subagent_type,
+      resultIs: { status: 'async_launched', agentId: `ag${++launch}`, description, prompt: '' },
+    } as never)
+  await $.command.run({ command: 'zadania', args: PLAN_PATH, origin: 'user', presentation: {} } as never)
+
+  await dispatch('Implement Task B1')
+  now += 4 * 60_000
+  let ui = await mountPane($)
+  expect(await ui.find({ type: 'Text', text: /▶ Task B1/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /↳ implementacja \(Implement Task B1, 4 min\)/ })).toBeDefined()
+  await ui.unmount()
+
+  // it ends; a spec reviewer, a fix, a quality reviewer follow, none naming the task
+  await $.turn.complete({ turnId: 't1', reason: 'answer', agentId: 'ag1' } as never)
+  await dispatch('Spec compliance review')
+  await $.turn.complete({ turnId: 't2', reason: 'answer', agentId: 'ag2' } as never)
+  await dispatch('Fix the missing test')
+  await $.turn.complete({ turnId: 't3', reason: 'answer', agentId: 'ag3' } as never)
+  await dispatch('Final pass', 'superpowers:code-reviewer')
+  ui = await mountPane($)
+  expect(await ui.find({ type: 'Text', text: /↳ przegląd jakości \(superpowers:code-reviewer, 0 s|↳ przegląd jakości \(superpowers:code-reviewer, 1 s/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /rundy poprawek: 1/ })).toBeDefined()
+  await ui.unmount()
+
+  await $.turn.complete({ turnId: 't4', reason: 'answer', agentId: 'ag4' } as never)
+  ui = await mountPane($)
+  expect(await ui.find({ type: 'Text', text: /↳ przegląd jakości · rundy poprawek: 1/ })).toBeDefined()
   await ui.unmount()
 })

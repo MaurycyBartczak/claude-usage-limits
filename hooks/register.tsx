@@ -7,7 +7,7 @@ import type { Alert } from './alerts'
 import { tokens } from './format'
 import { STRINGS, languageOf } from './i18n'
 import type { Strings } from './i18n'
-import { chargePlan, registerTasks, startTasks } from './tasks'
+import { agentDone, chargePlan, registerTasks, startTasks } from './tasks'
 import {
   addCost,
   addLimits,
@@ -490,6 +490,8 @@ export const register: Register = (on, options) => {
   })
 
   on('turn.complete', async ($, e, next) => {
+    // a background subagent of a plan task no longer runs under it
+    if (e.agentId !== undefined) await agentDone($, e.agentId)
     if (e.usage) {
       if (e.agentId !== undefined) {
         // a subagent's spend lands in the main turn that spawned it
