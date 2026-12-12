@@ -67,6 +67,7 @@ steps: 4/13
 - Recent plans, from any session, with their progress: `/zadania recent` lists them, `/zadania 2` shows the second, and the pane lists them under the plan to press.
 - Notices: when a plan task is done (`✔ Task A1: … (12 min · $0.84)`), once when the whole plan is done (with its time and cost), and once when a task under way has had nothing spent on it for 20 minutes (Claude stopped, or waits for you). Switch them off with **Plan task notifications** in `/config`.
 - Optionally the mod ticks the plan file itself: with **Tick tasks in the plan file** on in `/config` (off by default, as it changes your file), a task done gets its checkboxes ticked (`- [x]`, parent items too), or a ✅ after its heading when it has none. Nothing else in the file changes, line endings included. Only a plan you loaded with `/zadania`, Claude wrote or edited, plan mode approved, or one inside the session's folder (reached through no link) is written, and never while the file has changed since the pane read it.
+- The pane looks at the plan file and its ledger every 3 seconds while things change, and less often while nothing does (up to every 30 seconds); any tool Claude runs makes it look every 3 seconds again.
 - The task list and the loaded plan stay with the conversation: after `/resume` the pane shows the same.
 - Shows an approved plan from plan mode.
 - `/zadania path/to/plan.md` loads a plan by hand, `/zadania clear` forgets it. The pane follows the file as steps get ticked.

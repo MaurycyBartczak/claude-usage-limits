@@ -22,6 +22,8 @@ import {
   promptSafePath,
   taskStatus,
 } from './plan'
+import { AWAKE, afterLook, onTick } from './watch'
+import type { Watch } from './watch'
 import { keptRecent, recallMarks, shownPlan, setMark, samePath } from './plan-state'
 import {
   PANE,
@@ -51,6 +53,12 @@ const windows = atom({ plugin: 'usage-limits', key: 'windows' } as const, [])
 const calibUsd = atom({ plugin: 'usage-limits', key: 'calibUsd' } as const, {})
 
 const WATCH_MS = 3000
+// the plan file's watch: slower while nothing changes, woken by any activity
+let watch: Watch = AWAKE
+
+function wake(): void {
+  watch = AWAKE
+}
 
 const CLEAR_WORDS = ['wyczyść', 'wyczysc', 'clear']
 
@@ -87,8 +95,14 @@ export async function startTasks($: EngineInterface, t: Strings): Promise<void> 
     argumentHint: t.tasks.commandHint,
   })
   $.clock.every(WATCH_MS, () => {
+    const tick = onTick(watch)
+    watch = tick.watch
+    if (!tick.isLooking) return
     void refreshPlanFile($)
-      .then(() => trackPlan($))
+      .then(async hasChanged => {
+        watch = afterLook(watch, hasChanged)
+        await trackPlan($)
+      })
       .catch(() => undefined)
   })
   await $.tool.register({
@@ -140,6 +154,7 @@ export function registerTasks(
   // shows under it while it runs, and sets its stage (implementer, spec or
   // quality reviewer, a fix round).
   on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
+    wake()
     if (e.agentId !== undefined) return next(e)
     const entry = await dispatched($, e.description ?? '', e.subagent_type).catch(() => null)
     let ran: Awaited<ReturnType<typeof next>>
@@ -167,6 +182,7 @@ export function registerTasks(
 
   // The model's own report on the plan: what the pane shows over the rest.
   on('tool.call', { tool: /^mcp__usage-limits__plan_progress$/ }, async ($, e) => {
+    wake()
     const input = e as unknown as { task?: unknown; status?: unknown; plan?: unknown }
     // the plan Claude names is the one it works from: shown in place of another
     // only a file Claude read or wrote itself, so this reads nothing its own tools could not
@@ -203,6 +219,7 @@ export function registerTasks(
   }).catch(() => ({ result: 'plan_progress could not record the progress; carry on with the plan.' }))
 
   on('command.run', { command: 'zadania' }, async ($, e) => {
+    wake()
     const arg = pathOf(e.args)
 
     if (CLEAR_WORDS.includes(arg)) {
@@ -246,6 +263,7 @@ export function registerTasks(
   // The whole list, each time the main loop writes it: a subagent's
   // TodoWrite is its own list, not the session's.
   on('tool.call', { tool: 'TodoWrite' }, async ($, e, next) => {
+    wake()
     const ran = await next(e)
     if (ran.deny === undefined && !ran.isError && e.agentId === undefined) {
       const list: Task[] = e.todos.map((todo, i) => ({
@@ -271,6 +289,7 @@ export function registerTasks(
   }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: 'TaskUpdate' }, async ($, e, next) => {
+    wake()
     const ran = await next(e)
     if (ran.deny === undefined && !ran.isError && ran.result.success) {
       const { taskId, status, subject, activeForm } = e
@@ -336,6 +355,7 @@ export function registerTasks(
   // The SDD ledger lives in the worktree a plan runs in, not beside the plan:
   // find it where Claude names it (sdd-workspace's output, a write to it).
   on('tool.call', { tool: /^(Bash|PowerShell|Write|Edit|MultiEdit|Read)$/ }, async ($, e, next) => {
+    wake()
     const ran = await next(e)
     if (ran.deny === undefined) {
       const ledgersOf = (text: string) => (/sdd[\\/]/.test(text) ? [...new Set([...ledgersIn(text), ...ledgerPathsIn(text)])] : [])

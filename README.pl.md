@@ -67,6 +67,7 @@ kroki: 4/13
 - Ostatnie plany, z każdej sesji, z ich postępem: `/zadania ostatnie` je listuje, `/zadania 2` pokazuje drugi, a panel wypisuje je pod planem do kliknięcia.
 - Powiadomienia: gdy zadanie planu jest gotowe (`✔ Task A1: … (12 min · $0.84)`), raz, gdy gotowy jest cały plan (z jego czasem i kosztem), i raz, gdy zadanie w toku od 20 minut nic nie kosztuje (Claude stanął albo czeka na Ciebie). Wyłączysz je opcją **Powiadomienia o zadaniach planu** w `/config`.
 - Opcjonalnie mod sam odhacza plik planu: z opcją **Odhaczaj zadania w pliku planu** w `/config` (domyślnie wyłączona, bo zmienia Twój plik) zrobione zadanie dostaje zaznaczone checkboxy (`- [x]`, także punkty nadrzędne), a zadanie bez checkboxów ✅ za nagłówkiem. Nic innego w pliku się nie zmienia, łącznie z końcami linii. Mod zapisuje tylko plan wczytany przez `/zadania`, napisany lub edytowany przez Claude'a, zatwierdzony w trybie planu albo leżący w folderze sesji (bez dowiązań po drodze), i nigdy, gdy plik zmienił się od ostatniego odczytu przez panel.
+- Panel sprawdza plik planu i jego ledger co 3 sekundy, póki coś się zmienia, a rzadziej, gdy nic się nie dzieje (do co 30 sekund); każde narzędzie uruchomione przez Claude'a przywraca sprawdzanie co 3 sekundy.
 - Lista zadań i wczytany plan zostają przy rozmowie: po `/resume` panel pokazuje to samo.
 - Pokazuje plan zatwierdzony w plan mode.
 - `/zadania ścieżka/do/planu.md` wczytuje plan ręcznie, `/zadania wyczyść` go zapomina. Panel śledzi plik, gdy kroki są odhaczane.

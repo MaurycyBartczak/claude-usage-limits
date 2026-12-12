@@ -145,9 +145,10 @@ export async function loadPlanFile($: EngineInterface, path: string, knownLedger
 
 // Re-reads the loaded plan file when it or its ledger changed on disk (a
 // ticked step, a task marked done), or when a ledger appeared beside it.
-export async function refreshPlanFile($: EngineInterface): Promise<void> {
+// Whether it read the plan again.
+export async function refreshPlanFile($: EngineInterface): Promise<boolean> {
   const loaded = await read($, planFile)
-  if (!loaded) return
+  if (!loaded) return false
   try {
     const { mtimeMs } = await $.fs.stat(loaded.path)
     const ledgerPath = loaded.ledgerPath ? loaded.ledgerPath : await findLedger($, loaded.path)
@@ -155,10 +156,12 @@ export async function refreshPlanFile($: EngineInterface): Promise<void> {
     if (mtimeMs !== loaded.mtimeMs || ledgerPath !== (loaded.ledgerPath ?? null) || ledgerMtimeMs !== (loaded.ledgerMtimeMs ?? 0)) {
       const fresh = await loadPlanFile($, loaded.path, ledgerPath)
       await update($, planFile, () => fresh, { lasts: 'transcript' })
+      return true
     }
   } catch {
     // the file moved or is mid-write: keep what is shown, try next tick
   }
+  return false
 }
 
 export async function openPane($: EngineInterface, t: Strings): Promise<boolean> {
