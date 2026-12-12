@@ -804,8 +804,30 @@ export function registerTasks(
     return ran
   }).catch(($, e, next) => next(e))
 
+  // Desktop: right-click a plan file's path in the transcript to show it here.
+  on('ui.render', { component: 'ContextMenu' }, async ($, e, next) => {
+    const picked = (e.props.selection?.text ?? e.props.link?.text ?? e.props.link?.href ?? '').trim().replace(/^file:\/\/\/?/, '')
+    const path = /^[^\n]{1,400}\.(md|markdown)$/i.test(picked) ? decodeURI(picked) : ''
+    if (!path || !(await $.fs.exists(path).catch(() => false))) return next(e)
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const load = async () => {
+      const loaded = await loadPlanFile($, path)
+      allowWrite(path)
+      await update($, planFile, () => loaded, { lasts: 'transcript' })
+      await recallMarks($, path)
+      await openPane($, t)
+    }
+    return (
+      <Box flexDirection="column">
+        <Button key="load-plan" onPress={() => load().catch(() => undefined)}>
+          {t.tasks.loadInPane} <Text dimColor>/zadania</Text>
+        </Button>
+      </Box>
+    )
+  })
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Button, Text } = $.ui.resolve(e)
     const current = await read($, plan)
     // the session's tasks tick the plan's; the ones it has no task for stay below
     const shown = await shownPlan($)
@@ -893,26 +915,41 @@ export function registerTasks(
         {planTasks.map((task, i) => {
           const status = taskStatus(task)
           const work = workLine(i)
+          const key = shown?.keys[i]?.key ?? ''
+          // the mark, pressed: not started → under way → done → not started
+          const cycle = async () => {
+            if (!file || !key) return
+            const next = status === 'pending' ? 'in_progress' : status === 'in_progress' ? 'completed' : 'pending'
+            await setMark($, file.path, key, next)
+            await trackPlan($).catch(() => undefined)
+          }
+          // →: asks Claude, in the prompt, to carry on from this task
+          const carryOn = () => (file ? $.prompt.fill({ text: t.tasks.carryOn(file.path, key), mode: 'insert' }) : undefined)
           return (
             <Box key={`file-${i}`} flexDirection="column">
             <Box key="row" flexDirection="row">
               <Box flexGrow={1} flexShrink={1}>
-                {status === 'completed' ? (
-                  <Text color="success" wrap="truncate-end">
-                    {MARKS.completed} <Text dimColor strikethrough>{task.title}</Text>
-                  </Text>
-                ) : status === 'in_progress' ? (
-                  <Text color="claude" weight="bold" wrap="truncate-end">
-                    {MARKS.in_progress} {task.title}
-                  </Text>
-                ) : (
-                  <Text wrap="truncate-end">
-                    <Text dimColor>{MARKS.pending}</Text> {task.title}
-                  </Text>
-                )}
+                <Button key={`tick-${i}`} plain onPress={() => cycle().catch(() => undefined)}>
+                  {status === 'completed' ? (
+                    <Text color="success" wrap="truncate-end">
+                      {MARKS.completed} <Text dimColor strikethrough>{task.title}</Text>
+                    </Text>
+                  ) : status === 'in_progress' ? (
+                    <Text color="claude" weight="bold" wrap="truncate-end">
+                      {MARKS.in_progress} {task.title}
+                    </Text>
+                  ) : (
+                    <Text wrap="truncate-end">
+                      <Text dimColor>{MARKS.pending}</Text> {task.title}
+                    </Text>
+                  )}
+                </Button>
               </Box>
               {costLine(i) ? <Text dimColor>{costLine(i)}</Text> : null}
               {task.total > 0 ? <Text dimColor>{` ${task.done}/${task.total}`}</Text> : null}
+              {status !== 'completed' ? (
+                <Button key={`go-${i}`} plain dimColor label=" →" onPress={() => void carryOn()} />
+              ) : null}
             </Box>
             {work ? (
               <Text key="work" dimColor wrap="truncate-end">

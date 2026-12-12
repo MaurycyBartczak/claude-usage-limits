@@ -462,3 +462,42 @@ test('write-back writes a plan inside the session folder Claude only read, never
   await done(OUTSIDE)
   expect(files[OUTSIDE]).toBe(PLAN)
 })
+
+test('a press on a task cycles it; → asks Claude in the prompt to carry on from it', async ($, on) => {
+  engine(on, { [PLAN_PATH]: PLAN })
+  on('clock.now', () => ({ value: 1 }) as never)
+  const filled: string[] = []
+  on('prompt.fill', (_$, e) => {
+    filled.push(e.text)
+    return { isFilled: true, text: e.text, cursor: e.text.length } as never
+  })
+  await $.command.run({ command: 'zadania', args: PLAN_PATH, origin: 'user', presentation: {} } as never)
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ plugin: 'usage-limits', surface, component: 'Pane', requestId: 'zadania', props: PANE_PROPS })
+    await ui.press({ key: 'tick-1' })
+    expect(await ui.find({ type: 'Text', text: /▶ Task B1/ })).toBeDefined()
+    await ui.press({ key: 'tick-1' })
+    expect(await ui.find({ type: 'Text', text: /✔ Task B1/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /1\/3 zadań/ })).toBeDefined()
+    await ui.press({ key: 'tick-1' })
+    expect(await ui.find({ type: 'Text', text: /○ Task B1/ })).toBeDefined()
+    await ui.press({ key: 'go-2' })
+    await ui.unmount()
+  }
+  expect(filled).toEqual([`Kontynuuj plan ${PLAN_PATH} od zadania O1. `, `Kontynuuj plan ${PLAN_PATH} od zadania O1. `])
+})
+
+test('right-clicking a plan file path on desktop shows the plan in the pane', async ($, on) => {
+  engine(on, { [PLAN_PATH]: PLAN })
+  const menu = (text: string) =>
+    $.ui.mount({ plugin: 'usage-limits', surface: 'desktop', component: 'ContextMenu', props: { selection: { text } } as never })
+  const other = await menu('just some words')
+  expect(await other.find({ type: 'Button' })).toBeUndefined()
+  await other.unmount()
+  const ui = await menu(` ${PLAN_PATH} `)
+  await ui.press({ key: 'load-plan' })
+  await ui.unmount()
+  const pane = await mountPane($)
+  expect(await pane.find({ type: 'Text', text: /Plan testowy — sklep/ })).toBeDefined()
+  await pane.unmount()
+})

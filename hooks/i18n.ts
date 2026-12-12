@@ -38,6 +38,8 @@ export type Strings = {
     stalled: (title: string, minutes: number) => string
     stages: Record<'implement' | 'spec' | 'quality' | 'review' | 'fix', string>
     fixRounds: (rounds: number) => string
+    carryOn: (path: string, task: string) => string
+    loadInPane: string
     current: string
     empty: string[]
   }
@@ -101,6 +103,8 @@ export const STRINGS: Record<Language, Strings> = {
         fix: 'poprawki',
       },
       fixRounds: n => `rundy poprawek: ${n}`,
+      carryOn: (path, task) => `Kontynuuj plan ${path} od zadania ${task}. `,
+      loadInPane: 'Pokaż plan w panelu zadań',
       current: 'Bieżące zadania',
       empty: [
         'Brak zadań.',
@@ -165,6 +169,8 @@ export const STRINGS: Record<Language, Strings> = {
         fix: 'fixing',
       },
       fixRounds: n => `fix rounds: ${n}`,
+      carryOn: (path, task) => `Carry on with the plan ${path} from task ${task}. `,
+      loadInPane: 'Show the plan in the tasks pane',
       current: 'Current tasks',
       empty: [
         'No tasks yet.',
