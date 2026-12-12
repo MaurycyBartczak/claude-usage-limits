@@ -143,14 +143,40 @@ function touch(path: string): void {
 // done yet gets its checkboxes ticked in the file (or a ✅ on its heading).
 let isWritingBack = false
 let isWriting = false
+// plan files the person loaded (/zadania), Claude wrote or edited, or plan
+// mode approved: the ones write-back may change, with those inside the
+// session's own folders; never one Claude only read elsewhere
+let writable: string[] = []
+
+function allowWrite(path: string): void {
+  writable = [...writable.filter(one => !samePath(one, path)), path].slice(-MAX_TOUCHED)
+}
+
+async function mayWrite($: EngineInterface, path: string): Promise<boolean> {
+  if (writable.some(one => samePath(one, path))) return true
+  const file = path.replace(/\\/g, '/').toLowerCase()
+  return (await sessionDirs($)).some(dir => {
+    const base = dir.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+    return base.length > 3 && file.startsWith(`${base}/`) && !file.slice(base.length).includes('/../')
+  })
+}
 // toasts when a task or the plan is done, and when a task stalls
 let isToasting = true
 let strings: Strings | null = null
 const QUIET_MS = 20 * 60_000
 
+// A notice's text as the screen may show it: titles come from the plan file,
+// so no control, bidi or zero-width character, one line, capped.
+const TOAST_CHARS = 200
+
+export function toastSafe(text: string): string {
+  const flat = text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, ' ').replace(/\s+/g, ' ').trim()
+  return flat.length > TOAST_CHARS ? `${flat.slice(0, TOAST_CHARS - 1)}…` : flat
+}
+
 function toast($: EngineInterface, text: string): void {
   try {
-    void Promise.resolve($.ui.toast(text)).catch(() => undefined)
+    void Promise.resolve($.ui.toast(toastSafe(text))).catch(() => undefined)
   } catch {
     // no surface to tell
   }
@@ -197,13 +223,16 @@ async function writeBack($: EngineInterface, shown: { file: PlanFile; keys: Show
     const own = shown.file.tasks[i]
     return one.status === 'completed' && own !== undefined && taskStatus(own) !== 'completed'
   })
-  if (due.length === 0) return
+  if (due.length === 0 || !(await mayWrite($, shown.file.path))) return
   isWriting = true
   try {
+    // the file as shown, or nothing: one changed since is read again first
+    if ((await $.fs.stat(shown.file.path)).mtimeMs !== shown.file.mtimeMs) return
     let text = await $.fs.read(shown.file.path)
     let changed = false
     for (const { key } of due) {
-      const next = tickTask(text, key)
+      const at = shown.keys.findIndex(one => one.key === key)
+      const next = tickTask(text, key, shown.file.tasks[at]?.title)
       if (next !== null) {
         text = next
         changed = true
@@ -582,6 +611,7 @@ export function registerTasks(
     if (arg) {
       try {
         const loaded = await loadPlanFile($, arg)
+        allowWrite(arg)
         await update($, planFile, () => loaded, { lasts: 'transcript' })
         await recallMarks($, arg)
         await openPane($, t)
@@ -664,6 +694,7 @@ export function registerTasks(
       await update($, plan, () => parsed, { lasts: 'transcript' })
       await update($, tasks, () => [], { lasts: 'transcript' })
       if (ran.result.filePath) {
+        allowWrite(ran.result.filePath)
         try {
           await adoptPlanFile($, t, ran.result.filePath, 'approved')
         } catch {
@@ -681,6 +712,7 @@ export function registerTasks(
     const path = (e as { file_path?: unknown }).file_path
     if (ran.deny === undefined && !ran.isError && typeof path === 'string' && /\.(md|markdown)$/i.test(path)) {
       touch(path)
+      if (e.tool !== 'Read') allowWrite(path)
       try {
         if (!isLedgerPath(path)) await adoptPlanFile($, t, path, e.tool === 'Read' ? 'read' : 'written')
       } catch {

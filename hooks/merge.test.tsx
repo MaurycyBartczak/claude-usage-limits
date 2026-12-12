@@ -390,3 +390,16 @@ test('a notice when a task and the whole plan are done, and once when a task und
   await report('O1', 'completed')
   expect(toasts.slice(2)).toEqual(['✔ Task B1: Filtr widocznych (25 min)', 'Plan „Plan testowy — sklep” ukończony: 3 zadań, 28 min.'])
 })
+
+test('write-back leaves alone a plan Claude only read outside the session, or one changed since shown', { options: { planWriteBack: true } }, async ($, on) => {
+  const files: Record<string, string> = { [PLAN_PATH]: PLAN }
+  engine(on, files)
+  on('clock.now', () => ({ value: 1 }) as never)
+  await $.tool.call({ tool: 'Read', file_path: PLAN_PATH } as never)
+  await $.tool.call({ tool: 'mcp__usage-limits__plan_progress', task: 'A1', status: 'completed' } as never)
+  // read only, and outside C:/elsewhere, the session's folder
+  expect(files[PLAN_PATH]).toBe(PLAN)
+  const ui = await mountPane($)
+  expect(await ui.find({ type: 'Text', text: /✔ Task A1/ })).toBeDefined()
+  await ui.unmount()
+})

@@ -478,8 +478,10 @@ function build(markdown: string): { lexed: Lexed; built: Built[]; shape: PlanSha
 // not ticked yet ("[ ]", "[/]", "[~]", "[-]") ticked, or, for a task with no
 // checkboxes, a ✅ after its heading. Null when there is nothing to tick
 // (done already, or its marks are ones this does not write: a table cell, a
-// glyph). Nothing else in the text changes, line endings included.
-export function tickTask(markdown: string, ref: string): string | null {
+// glyph). Nothing else in the text changes, each line's ending included.
+// `title`: the task's title as last shown; a task found under another title
+// (the file changed meanwhile) is left alone.
+export function tickTask(markdown: string, ref: string, title?: string): string | null {
   const { lexed, built } = build(markdown)
   const at = findTask(
     built.map(one => one.task),
@@ -487,8 +489,11 @@ export function tickTask(markdown: string, ref: string): string | null {
   )
   const one = at === null ? undefined : built[at]
   if (!one || taskStatus(one.task) === 'completed') return null
-  const eol = markdown.includes('\r\n') ? '\r\n' : '\n'
-  const lines = markdown.split(/\r?\n/)
+  if (title !== undefined && one.task.title !== title) return null
+  // lines with their own endings: "\r\n" and "\n" both kept as they were
+  const parts = markdown.split(/(\r?\n)/)
+  const lines = parts.filter((_part, i) => i % 2 === 0)
+  const ends = parts.filter((_part, i) => i % 2 === 1)
   let changed = false
   // the steps not done, and the checkbox items they sit under
   const open = new Set<number>()
@@ -500,7 +505,8 @@ export function tickTask(markdown: string, ref: string): string | null {
     const entry = lexed.entries[index]
     const text = entry && !entry.isTable ? lines[entry.line] : undefined
     if (entry === undefined || text === undefined) continue
-    const ticked = text.replace(/^(\s*(?:(?:[-*+•]|\d+[.)])\s+)?)\[[ /~-]\]/u, '$1[x]')
+    // "[-]" (cancelled) is left as it is
+    const ticked = text.replace(/^(\s*(?:(?:[-*+•]|\d+[.)])\s+)?)\[[ /~]\]/u, '$1[x]')
     if (ticked !== text) {
       lines[entry.line] = ticked
       changed = true
@@ -514,7 +520,7 @@ export function tickTask(markdown: string, ref: string): string | null {
       changed = true
     }
   }
-  return changed ? lines.join(eol) : null
+  return changed ? lines.map((line, i) => line + (ends[i] ?? '')).join('') : null
 }
 
 // Whether a markdown file Claude touched should take over the pane: a plan

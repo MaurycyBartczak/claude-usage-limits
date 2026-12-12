@@ -281,4 +281,10 @@ test('a task marked done in the plan text: its checkboxes ticked, or a ✅ on a 
   // a flat checklist: the item itself
   expect(tickTask('# Todo\n- [ ] one\n- [ ] two\n', 'two')).toBe('# Todo\n- [ ] one\n- [x] two\n')
   expect(tickTask(plan, 'Z9')).toBeNull()
+  // the file changed since it was shown: another title under that id is left alone
+  expect(tickTask(plan, 'A1', 'Task A1: Coś innego')).toBeNull()
+  expect(tickTask(plan, 'A1', 'Task A1: Kod')).toBe(a1)
+  // mixed line endings stay as they were; a cancelled step stays cancelled
+  const mixed = '## Task 1\r\n- [-] anulowany\n- [ ] otwarty\r\n## Task 2\n- [ ] b'
+  expect(tickTask(mixed, '1')).toBe('## Task 1\r\n- [-] anulowany\n- [x] otwarty\r\n## Task 2\n- [ ] b')
 })

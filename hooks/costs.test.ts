@@ -1,6 +1,7 @@
 import { test, expect } from 'claude-code/testing'
 
 import type { PlanCosts } from '../types'
+import { toastSafe } from './tasks'
 import { charge, duration, finishedBetween, forecastPlan, stalled, syncClocks, usdText } from './costs'
 
 const MIN = 60_000
@@ -86,4 +87,10 @@ test('what just finished, and what stalled: told once, until something is spent 
   expect(busy.tasks.A1?.isWarned).toBeUndefined()
   expect(stalled(busy, shown, 45 * MIN, 20 * MIN)).toEqual([])
   expect(stalled(busy, shown, 50 * MIN, 20 * MIN)).toEqual(['A1'])
+})
+
+test('a notice carries no control, bidi or zero-width character, on one line, capped', () => {
+  expect(toastSafe('✔ Task A1: ‮evil​⁦ tytuł\n\x1b[31mred')).toBe('✔ Task A1: evil tytuł [31mred')
+  expect(toastSafe('x'.repeat(300)).length).toBe(200)
+  expect(toastSafe('Plan „Kolory” ukończony: 2 zadań, 5 s · $0.10.')).toBe('Plan „Kolory” ukończony: 2 zadań, 5 s · $0.10.')
 })
