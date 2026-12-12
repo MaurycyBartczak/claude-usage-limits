@@ -40,6 +40,10 @@ export type Strings = {
     fixRounds: (rounds: number) => string
     carryOn: (path: string, task: string) => string
     loadInPane: string
+    recentTitle: string
+    recentHint: string
+    noRecent: string
+    otherPlans: string
     current: string
     empty: string[]
   }
@@ -78,8 +82,9 @@ export const STRINGS: Record<Language, Strings> = {
     resetToast: name => `✅ Limit ${name} zresetowany, możesz działać dalej`,
     tasks: {
       paneTitle: 'Zadania',
-      commandDescription: 'Panel z listą zadań; /zadania <plik.md> wczytuje plan, /zadania wyczyść go zapomina',
-      commandHint: '[plik planu .md | wyczyść]',
+      commandDescription:
+        'Panel z listą zadań; /zadania <plik.md> wczytuje plan, /zadania ostatnie listuje ostatnie plany, /zadania wyczyść zapomina plan',
+      commandHint: '[plik planu .md | ostatnie | numer | wyczyść]',
       opened: 'Panel zadań otwarty.',
       waiting: 'Panel zadań czeka na miejsce w terminalu.',
       closed: 'Panel zadań schowany.',
@@ -105,6 +110,10 @@ export const STRINGS: Record<Language, Strings> = {
       fixRounds: n => `rundy poprawek: ${n}`,
       carryOn: (path, task) => `Kontynuuj plan ${path} od zadania ${task}. `,
       loadInPane: 'Pokaż plan w panelu zadań',
+      recentTitle: 'Ostatnie plany:',
+      recentHint: 'Wczytasz go przez /zadania <numer>.',
+      noRecent: 'Brak ostatnich planów.',
+      otherPlans: 'Ostatnie plany',
       current: 'Bieżące zadania',
       empty: [
         'Brak zadań.',
@@ -144,8 +153,9 @@ export const STRINGS: Record<Language, Strings> = {
     resetToast: name => `✅ ${name.charAt(0).toUpperCase()}${name.slice(1)} limit has reset, you're good to go`,
     tasks: {
       paneTitle: 'Tasks',
-      commandDescription: 'Task list pane; /zadania <file.md> loads a plan, /zadania clear forgets it',
-      commandHint: '[plan file .md | clear]',
+      commandDescription:
+        'Task list pane; /zadania <file.md> loads a plan, /zadania recent lists recent plans, /zadania clear forgets the plan',
+      commandHint: '[plan file .md | recent | number | clear]',
       opened: 'Tasks pane opened.',
       waiting: 'Tasks pane is waiting for room in the terminal.',
       closed: 'Tasks pane hidden.',
@@ -171,6 +181,10 @@ export const STRINGS: Record<Language, Strings> = {
       fixRounds: n => `fix rounds: ${n}`,
       carryOn: (path, task) => `Carry on with the plan ${path} from task ${task}. `,
       loadInPane: 'Show the plan in the tasks pane',
+      recentTitle: 'Recent plans:',
+      recentHint: 'Load one with /zadania <number>.',
+      noRecent: 'No recent plans.',
+      otherPlans: 'Recent plans',
       current: 'Current tasks',
       empty: [
         'No tasks yet.',

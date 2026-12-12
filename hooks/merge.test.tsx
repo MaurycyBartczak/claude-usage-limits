@@ -28,7 +28,7 @@ const PLAN_PATH = 'C:/repos/docs/plans/plugin.md'
 const LEDGER_PATH = 'D:/wt/plugin/api/.superpowers/sdd/plugin/progress.md'
 
 // Files on a fake disk, the engine's tools as core answers them, and panes.
-function engine(on: On, files: Record<string, string>) {
+function engine(on: On, files: Record<string, string>, links: string[] = []) {
   const panes: string[] = []
   const norm = (p: string) => p.replace(/\\/g, '/')
   let id = 0
@@ -38,7 +38,12 @@ function engine(on: On, files: Record<string, string>) {
     return { value: text } as never
   })
   on('fs.exists', (_$, e) => ({ value: norm((e as { path: string }).path) in files }) as never)
-  on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: 1, isLink: false } }) as never)
+  // a folder is any path a file sits under; `links` are links to elsewhere
+  on('fs.stat', (_$, e) => {
+    const path = norm((e as { path: string }).path)
+    const isDir = !(path in files) && Object.keys(files).some(one => one.startsWith(`${path}/`))
+    return { value: { kind: isDir ? 'dir' : 'file', size: 1, mtimeMs: 1, isLink: links.includes(path) } } as never
+  })
   on('fs.write', (_$, e) => {
     files[norm(e.path)] = e.text
     return { value: undefined } as never
@@ -450,8 +455,9 @@ test('a subagent under way shows under its task with its stage; fix rounds are c
 test('write-back writes a plan inside the session folder Claude only read, never through ".." or a link', { options: { planWriteBack: true } }, async ($, on) => {
   const INSIDE = 'C:/elsewhere/plans/p.md'
   const OUTSIDE = 'C:/elsewhere/plans/../../repos/q.md'
-  const files: Record<string, string> = { [INSIDE]: PLAN, [OUTSIDE]: PLAN }
-  engine(on, files)
+  const LINKED = 'C:/elsewhere/linked/r.md'
+  const files: Record<string, string> = { [INSIDE]: PLAN, [OUTSIDE]: PLAN, [LINKED]: PLAN }
+  engine(on, files, ['C:/elsewhere/linked'])
   on('clock.now', () => ({ value: 1 }) as never)
   const done = async (path: string) => {
     await $.tool.call({ tool: 'Read', file_path: path } as never)
@@ -461,6 +467,9 @@ test('write-back writes a plan inside the session folder Claude only read, never
   expect(files[INSIDE]).toContain('- [x] **Krok 1:** test')
   await done(OUTSIDE)
   expect(files[OUTSIDE]).toBe(PLAN)
+  // a folder on the way that links elsewhere
+  await done(LINKED)
+  expect(files[LINKED]).toBe(PLAN)
 })
 
 test('a press on a task cycles it; → asks Claude in the prompt to carry on from it', async ($, on) => {
@@ -500,4 +509,26 @@ test('right-clicking a plan file path on desktop shows the plan in the pane', as
   const pane = await mountPane($)
   expect(await pane.find({ type: 'Text', text: /Plan testowy — sklep/ })).toBeDefined()
   await pane.unmount()
+})
+
+test('recent plans: listed with their progress, picked by number or a press', async ($, on) => {
+  const OTHER = 'C:/repos/docs/plans/inny.md'
+  engine(on, { [PLAN_PATH]: PLAN, [OTHER]: '# Inny\n## Task 1\n- [ ] a\n## Task 2\n- [x] b\n' })
+  const run = async (args: string) =>
+    String(((await $.command.run({ command: 'zadania', args, origin: 'user', presentation: {} } as never)) as { text?: string }).text)
+  expect(await run('ostatnie')).toBe('Brak ostatnich planów.')
+  await run(PLAN_PATH)
+  await $.tool.call({ tool: 'mcp__usage-limits__plan_progress', task: 'A1', status: 'completed' } as never)
+  await run(OTHER)
+  const listed = await run('ostatnie')
+  expect(listed).toContain(`1. Inny — 1/2  ${OTHER}`)
+  expect(listed).toContain(`2. Plan testowy — sklep — 1/3  ${PLAN_PATH}`)
+
+  expect(await run('2')).toContain('Wczytano plan „Plan testowy — sklep”')
+  expect(await run('9')).toBe('Brak ostatnich planów.')
+  const ui = await mountPane($)
+  expect(await ui.find({ type: 'Text', text: /Inny  1\/2/ })).toBeDefined()
+  await ui.press({ key: 'recent-0' })
+  expect(await ui.find({ type: 'Text', text: /Plan testowy  1\/3|Plan testowy — sklep  1\/3/ })).toBeDefined()
+  await ui.unmount()
 })

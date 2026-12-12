@@ -46,6 +46,9 @@ export type PlanStages = { path: string; tasks: Record<string, { stage: Stage; f
 // once a background one is launched; `task`, the plan task's key.
 export type RunningAgent = { id: string; agentId?: string; task?: string; stage: Stage | null; label: string; startedAt: number }
 
+// A plan shown lately, in any session, with its progress when last seen.
+export type RecentPlan = { path: string; title: string; done: number; total: number; at: number }
+
 // One day of use, summed over every session: "2026-10-19", local time.
 export type DayRecord = {
   day: string
@@ -71,6 +74,7 @@ declare module 'claude-code' {
       costs: PlanCosts | null
       stages: PlanStages | null
       agents: RunningAgent[]
+      recent: RecentPlan[]
       days: DayRecord[]
       readingAt: number | null
       calib: Record<string, number>

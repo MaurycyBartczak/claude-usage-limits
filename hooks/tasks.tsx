@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
-import type { LimitWindow, PlanCosts, PlanFile, PlanMarks, PlanStages, PlanTask, RunningAgent, Task, TaskCost, TaskStatus } from '../types'
+import type { LimitWindow, RecentPlan, PlanCosts, PlanFile, PlanMarks, PlanStages, PlanTask, RunningAgent, Task, TaskCost, TaskStatus } from '../types'
 import { liveAgents, nextStages, stageOf } from './sdd'
 import { charge, duration, elapsed, finishedBetween, forecastPlan, stalled, syncClocks, usdText } from './costs'
 import type { ShownTask } from './costs'
@@ -37,6 +37,41 @@ const PANE = 'zadania'
 const WATCH_MS = 3000
 const MIN_PLAN_TASKS = 2
 const CLEAR_WORDS = ['wyczyść', 'wyczysc', 'clear']
+const RECENT_WORDS = ['ostatnie', 'lista', 'recent', 'list']
+// plans listed as shown lately, the newest first
+const MAX_RECENT = 10
+const recent = atom({ plugin: 'usage-limits', key: 'recent' } as const, [])
+
+async function keptRecent($: EngineInterface): Promise<RecentPlan[]> {
+  try {
+    const kept = (await $.store.get('recentPlans')) as RecentPlan[] | undefined
+    return Array.isArray(kept) ? kept : []
+  } catch {
+    return []
+  }
+}
+
+// The shown plan heads the list, with its progress; written only on a change.
+async function noteRecent($: EngineInterface, file: PlanFile, keys: ShownTask[]): Promise<void> {
+  const done = keys.filter(one => one.status === 'completed').length
+  const list = await read($, recent)
+  const head = list[0]
+  if (head && samePath(head.path, file.path) && head.done === done && head.total === keys.length && head.title === file.title) return
+  let at = 0
+  try {
+    at = await $.clock.now()
+  } catch {
+    // no clock: the order still tells
+  }
+  const kept = (await keptRecent($)).filter(one => !samePath(one.path, file.path))
+  const next = [{ path: file.path, title: file.title, done, total: keys.length, at }, ...kept].slice(0, MAX_RECENT)
+  await update($, recent, () => next)
+  try {
+    await $.store.set('recentPlans', next)
+  } catch {
+    // the session keeps it
+  }
+}
 
 const tasks = atom({ plugin: 'usage-limits', key: 'tasks' } as const, [])
 const plan = atom({ plugin: 'usage-limits', key: 'plan' } as const, null)
@@ -166,10 +201,25 @@ async function mayWrite($: EngineInterface, path: string): Promise<boolean> {
   if (writable.some(one => samePath(one, path))) return true
   // inside the session's folders, with no "." or ".." to step out of them
   if (/(^|\/)\.{1,2}(\/|$)/.test(file)) return false
-  return (await sessionDirs($)).some(dir => {
-    const base = dir.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-    return base.length > 3 && file.startsWith(`${base}/`)
-  })
+  const original = path.replace(/\\/g, '/')
+  for (const dir of await sessionDirs($)) {
+    const base = dir.replace(/\\/g, '/').replace(/\/+$/, '')
+    if (base.length <= 3 || !file.startsWith(`${base.toLowerCase()}/`)) continue
+    // no folder between the session's and the file may be a link elsewhere
+    const parts = original.slice(base.length + 1).split('/').slice(0, -1)
+    let at = original.slice(0, base.length)
+    let isPlain = true
+    for (const part of parts) {
+      at = `${at}/${part}`
+      const folder = await $.fs.stat(at).catch(() => null)
+      if (!folder || folder.kind !== 'dir' || folder.isLink) {
+        isPlain = false
+        break
+      }
+    }
+    if (isPlain) return true
+  }
+  return false
 }
 // toasts when a task or the plan is done, and when a task stalls
 let isToasting = true
@@ -304,6 +354,7 @@ async function writeBack($: EngineInterface, shown: { file: PlanFile; keys: Show
 async function trackPlan($: EngineInterface): Promise<void> {
   const shown = await shownPlan($)
   if (!shown) return
+  await noteRecent($, shown.file, shown.keys).catch(() => undefined)
   const was = await costsOf($, shown.file.path)
   const now = await $.clock.now()
   const synced = syncClocks(was, shown.keys, now)
@@ -544,7 +595,21 @@ function stringsOf(value: unknown, out: string[] = [], depth = 0): string[] {
 
 // The session-start half of the pane, called from the module's one
 // session.start hook: the command and the plan file's watch.
+// A plan the person picked (/zadania, a recent one, the desktop menu): shown,
+// its earlier reports recalled, the pane opened, and it may be written back.
+async function showPlan($: EngineInterface, t: Strings, path: string): Promise<PlanFile> {
+  const loaded = await loadPlanFile($, path)
+  allowWrite(path)
+  await update($, planFile, () => loaded, { lasts: 'transcript' })
+  await recallMarks($, path)
+  await openPane($, t)
+  await trackPlan($).catch(() => undefined)
+  return loaded
+}
+
 export async function startTasks($: EngineInterface, t: Strings): Promise<void> {
+  const kept = await keptRecent($)
+  if ((await read($, recent)).length === 0 && kept.length > 0) await update($, recent, () => kept)
   await $.command.register({
     name: 'zadania',
     description: t.tasks.commandDescription,
@@ -678,13 +743,22 @@ export function registerTasks(
       return { text: t.tasks.cleared }
     }
 
-    if (arg) {
+    const lately = (await read($, recent)).length > 0 ? await read($, recent) : await keptRecent($)
+    if (RECENT_WORDS.includes(arg)) {
+      if (lately.length === 0) return { text: t.tasks.noRecent }
+      const lines = lately.map((one, i) => `${i + 1}. ${one.title || one.path} — ${one.done}/${one.total}  ${one.path}`)
+      return { text: `${t.tasks.recentTitle}\n${lines.join('\n')}\n${t.tasks.recentHint}` }
+    }
+
+    // "/zadania 2": the second plan of that list
+    const picked = /^\d{1,2}$/.test(arg) ? lately[Number(arg) - 1]?.path : undefined
+    if (/^\d{1,2}$/.test(arg) && !picked) return { text: t.tasks.noRecent }
+    const target = picked ?? arg
+
+    if (target) {
+      const arg = target
       try {
-        const loaded = await loadPlanFile($, arg)
-        allowWrite(arg)
-        await update($, planFile, () => loaded, { lasts: 'transcript' })
-        await recallMarks($, arg)
-        await openPane($, t)
+        const loaded = await showPlan($, t, arg)
         const steps = loaded.tasks.reduce((n, task) => n + task.total, 0)
         return { text: t.tasks.loaded(loaded.title || arg, loaded.tasks.length, steps) }
       } catch (error) {
@@ -810,13 +884,7 @@ export function registerTasks(
     const path = /^[^\n]{1,400}\.(md|markdown)$/i.test(picked) ? decodeURI(picked) : ''
     if (!path || !(await $.fs.exists(path).catch(() => false))) return next(e)
     const { Box, Button, Text } = $.ui.resolve(e)
-    const load = async () => {
-      const loaded = await loadPlanFile($, path)
-      allowWrite(path)
-      await update($, planFile, () => loaded, { lasts: 'transcript' })
-      await recallMarks($, path)
-      await openPane($, t)
-    }
+    const load = () => showPlan($, t, path)
     return (
       <Box flexDirection="column">
         <Button key="load-plan" onPress={() => load().catch(() => undefined)}>
@@ -1005,6 +1073,20 @@ export function registerTasks(
         </Box>
       ) : null
 
+    // other plans shown lately: a press shows one
+    const others = (await read($, recent)).filter(one => !file || !samePath(one.path, file.path)).slice(0, 5)
+    const recentSection =
+      others.length > 0 ? (
+        <Box key="recent" flexDirection="column" marginTop={1}>
+          <Text weight="bold">{t.tasks.otherPlans}</Text>
+          {others.map((one, i) => (
+            <Button key={`recent-${i}`} plain dimColor onPress={() => showPlan($, t, one.path).then(() => undefined, () => undefined)}>
+              <Text wrap="truncate-end">{`${one.title || one.path.split(/[\\/]/).pop() || one.path}  ${one.done}/${one.total}`}</Text>
+            </Button>
+          ))}
+        </Box>
+      ) : null
+
     if (!fileSection && !tasksSection && !planSection) {
       return (
         <Box flexDirection="column">
@@ -1013,6 +1095,7 @@ export function registerTasks(
               {line}
             </Text>
           ))}
+          {recentSection}
         </Box>
       )
     }
@@ -1022,6 +1105,7 @@ export function registerTasks(
         {fileSection}
         {tasksSection}
         {planSection}
+        {recentSection}
       </Box>
     )
   })
