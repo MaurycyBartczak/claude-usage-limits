@@ -158,11 +158,17 @@ function allowWrite(path: string): void {
 }
 
 async function mayWrite($: EngineInterface, path: string): Promise<boolean> {
-  if (writable.some(one => samePath(one, path))) return true
   const file = path.replace(/\\/g, '/').toLowerCase()
+  if (!/\.(md|markdown)$/.test(file)) return false
+  // a link may lead anywhere: never written through
+  const stat = await $.fs.stat(path).catch(() => null)
+  if (!stat || stat.kind !== 'file' || stat.isLink) return false
+  if (writable.some(one => samePath(one, path))) return true
+  // inside the session's folders, with no "." or ".." to step out of them
+  if (/(^|\/)\.{1,2}(\/|$)/.test(file)) return false
   return (await sessionDirs($)).some(dir => {
     const base = dir.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-    return base.length > 3 && file.startsWith(`${base}/`) && !file.slice(base.length).includes('/../')
+    return base.length > 3 && file.startsWith(`${base}/`)
   })
 }
 // toasts when a task or the plan is done, and when a task stalls
@@ -577,6 +583,9 @@ export function registerTasks(
   options: TaskOptions = { isGuiding: true, isCosted: true, isWritingBack: false, isToasting: true },
 ): void {
   isWritingBack = options.isWritingBack
+  // what Claude read or the person chose belongs to this registration alone
+  writable = []
+  touched = []
   isToasting = options.isToasting
   strings = t
   // While a plan is shown and not finished, the model is told to keep the

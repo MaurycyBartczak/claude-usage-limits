@@ -446,3 +446,19 @@ test('a subagent under way shows under its task with its stage; fix rounds are c
   expect(await ui.find({ type: 'Text', text: /↳ przegląd jakości · rundy poprawek: 1/ })).toBeDefined()
   await ui.unmount()
 })
+
+test('write-back writes a plan inside the session folder Claude only read, never through ".." or a link', { options: { planWriteBack: true } }, async ($, on) => {
+  const INSIDE = 'C:/elsewhere/plans/p.md'
+  const OUTSIDE = 'C:/elsewhere/plans/../../repos/q.md'
+  const files: Record<string, string> = { [INSIDE]: PLAN, [OUTSIDE]: PLAN }
+  engine(on, files)
+  on('clock.now', () => ({ value: 1 }) as never)
+  const done = async (path: string) => {
+    await $.tool.call({ tool: 'Read', file_path: path } as never)
+    await $.tool.call({ tool: 'mcp__usage-limits__plan_progress', task: 'A1', status: 'completed', plan: path } as never)
+  }
+  await done(INSIDE)
+  expect(files[INSIDE]).toContain('- [x] **Krok 1:** test')
+  await done(OUTSIDE)
+  expect(files[OUTSIDE]).toBe(PLAN)
+})
