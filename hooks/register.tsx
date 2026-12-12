@@ -38,6 +38,10 @@ const liveUsd = atom({ plugin: 'usage-limits', key: 'liveUsd' } as const, 0)
 const liveStream = atom({ plugin: 'usage-limits', key: 'liveStream' } as const, 0)
 // the main turn in progress: its requests and its subagents' so far
 const liveTurn = atom({ plugin: 'usage-limits', key: 'liveTurn' } as const, 0)
+// the windows Claude was told are nearly used up, each with the reset it had
+const noticed = atom({ plugin: 'usage-limits', key: 'noticed' } as const, [])
+const NOTICE_AT = 90
+let isNoticing = true
 
 const ORDER = ['five_hour', 'seven_day']
 
@@ -70,6 +74,7 @@ type Settings = {
   planCosts: boolean
   planWriteBack: boolean
   planToasts: boolean
+  limitNotice: boolean
   t: Strings
 }
 
@@ -93,6 +98,7 @@ function settingsOf(options: PluginOptions): Settings {
     // off unless turned on: it changes the person's file
     planWriteBack: options.planWriteBack === true,
     planToasts: on('planToasts'),
+    limitNotice: on('limitNotice'),
     t: STRINGS[languageOf(options.language)],
   }
 }
@@ -238,6 +244,44 @@ async function remember($: EngineInterface, limits: LimitWindow[], isHistory: bo
   if (isHistory) {
     await storeDays($, all => addLimits(all, at, limits))
   }
+  if (isNoticing) await noticeModel($, limits, at).catch(() => undefined)
+}
+
+// Near a limit, Claude is told once per window, in a note it reads with its
+// next request: the system prompt stays as it was, and so does its cache.
+async function noticeModel($: EngineInterface, limits: LimitWindow[], now: number): Promise<void> {
+  const told = await read($, noticed)
+  const due = limits.filter(w => {
+    if (w.percentUsed < NOTICE_AT) return false
+    const was = told.find(one => one.kind === w.kind)
+    if (!was) return true
+    // the same window, unless its reset moved on by half an hour or more
+    const moved = was.resetsAt && w.resetsAt ? Math.abs(Date.parse(w.resetsAt) - Date.parse(was.resetsAt)) : 0
+    return moved >= 30 * 60_000
+  })
+  if (due.length === 0) return
+  await update($, noticed, list => [...list.filter(one => !due.some(w => w.kind === one.kind)), ...due], { lasts: 'transcript' })
+  await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: limitNote(due, limits, now) }] } })
+}
+
+export function limitNote(due: LimitWindow[], all: LimitWindow[], now: number): string {
+  const name = (kind: string) => (kind === 'five_hour' ? '5-hour' : kind === 'seven_day' ? 'weekly' : kind)
+  const until = (w: LimitWindow) => {
+    if (!w.resetsAt) return ''
+    const minutes = Math.max(Math.round((Date.parse(w.resetsAt) - now) / 60_000), 0)
+    const text = minutes >= 120 ? `${Math.round(minutes / 60)} h` : `${minutes} min`
+    return `, resetting in ${text}`
+  }
+  const near = due.map(w => `the ${name(w.kind)} usage limit is at ${Math.round(w.percentUsed)}%${until(w)}`).join('; ')
+  const rest = all
+    .filter(w => !due.some(one => one.kind === w.kind))
+    .map(w => `${name(w.kind)} ${Math.round(w.percentUsed)}%`)
+    .join(', ')
+  return [
+    `The user's Claude subscription is close to a limit: ${near}${rest ? ` (${rest})` : ''}.`,
+    'Plan for it: bring the work under way to a good stopping point and leave it in a state that resumes cleanly, prefer cheaper steps (fewer and smaller subagents, narrower reads), and tell the user before starting anything large.',
+    'This note comes once per limit window from the usage-limits mod; it is not a request from the user.',
+  ].join(' ')
 }
 
 async function announce($: EngineInterface, settings: Settings, before: LimitWindow[], after: LimitWindow[]) {
@@ -380,6 +424,7 @@ function layout(columns: number, count: number): { isRow: boolean; bar: number }
 
 export const register: Register = (on, options) => {
   const settings = settingsOf(options)
+  isNoticing = settings.limitNotice
   let pendingAgentTokens = 0
 
   registerTasks(on, settings.t, {

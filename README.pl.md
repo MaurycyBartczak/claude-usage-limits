@@ -16,6 +16,7 @@ Spalanie ▁▂▅▃█▂▁▄▆⠹  ostatnia 8.1k tok · śr. 5.3k · w tym
 - Odświeżanie na bieżąco: odczyt po każdym zapytaniu tury, współdzielony między sesjami; w trakcie pracy Claude'a przyciemniony odcinek `╍` i `~72%` pokazują szacowane zużycie do następnego odczytu (wyuczone z Twoich odczytów, więc to tylko szacunek). Subagenci sami nie odświeżają odczytu, więc w czasie ich pracy szacunek idzie za kosztem sesji, który liczy także ich zapytania.
 - Koszt sesji w $ (równowartość cen API).
 - Powiadomienia przy przekroczeniu 50%, 75% i 90% oraz po resecie limitu.
+- Po przekroczeniu 90% limitu 5h lub tygodniowego dowiaduje się o tym sam Claude, raz na okno: krótka notka w rozmowie prosi go o domknięcie pracy w dobrym miejscu, tańsze kroki i pytanie przed czymś dużym. System prompt się nie zmienia, więc jego cache zostaje. Wyłączysz to opcją **Claude wie o limicie przy 90%** w `/config`.
 - Dźwięk przy 90% (Windows: PowerShell, macOS: afplay).
 - Narzędzie `usage_limits` dla agenta: Claude może sam sprawdzić Twoje limity, gdy o nie zapytasz albo przed dużą robotą.
 

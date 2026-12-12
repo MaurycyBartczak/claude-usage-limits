@@ -1,6 +1,6 @@
 {
   "name": "usage-limits",
-  "version": "0.10.0-beta.6",
+  "version": "0.10.0-beta.7",
   "description": "Band above the prompt showing 5-hour session and weekly usage limits, and a /zadania pane with the plan's tasks",
   "author": { "name": "MaurycyBartczak" },
   "types": "./types/index.d.ts",
@@ -76,6 +76,12 @@
       "type": "boolean",
       "title": "Powiadomienia o zadaniach planu / Plan task notifications",
       "description": "Powiadomienie, gdy zadanie lub cały plan jest gotowy, i gdy zadanie w toku od 20 min stoi / A notice when a task or the whole plan is done, and when a task under way has stalled for 20 min",
+      "default": true
+    },
+    "limitNotice": {
+      "type": "boolean",
+      "title": "Claude wie o limicie przy 90% / Claude knows at 90% of a limit",
+      "description": "Gdy limit 5h lub tygodniowy przekroczy 90%, Claude dostaje raz na okno krótką notkę w rozmowie, by domknąć pracę i oszczędzać (system prompt się nie zmienia) / Past 90% of the 5h or weekly limit, Claude gets a short note in the conversation once per window, to wrap up and save (the system prompt stays as it was)",
       "default": true
     },
     "animations": {

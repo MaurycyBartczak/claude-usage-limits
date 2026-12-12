@@ -17,6 +17,7 @@ Burn     ▁▂▅▃█▂▁▄▆⠹  last 8.1k tok · avg 5.3k · at this pa
 - The session cost in $ (API-price equivalent).
 - Notifications when a limit crosses 50%, 75% and 90%, and when it resets.
 - A sound at 90% (Windows: PowerShell, macOS: afplay).
+- Past 90% of the 5-hour or weekly limit, Claude itself is told, once per window: a short note in the conversation asks it to bring the work to a good stopping point, take cheaper steps and ask before anything large. The system prompt does not change, so its cache holds. Switch it off with **Claude knows at 90% of a limit** in `/config`.
 - A `usage_limits` tool for the agent: Claude can check your limits itself when you ask about them or before heavy work.
 
 ## History across sessions and /limity

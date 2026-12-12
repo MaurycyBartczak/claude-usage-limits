@@ -75,6 +75,7 @@ declare module 'claude-code' {
       stages: PlanStages | null
       agents: RunningAgent[]
       recent: RecentPlan[]
+      noticed: LimitWindow[]
       days: DayRecord[]
       readingAt: number | null
       calib: Record<string, number>
